@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowUp,
   CheckSquare,
@@ -18,6 +18,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Monitor,
   Pencil,
   RefreshCw,
   Scissors,
@@ -53,6 +54,7 @@ import { clipboardLabel, pasteProblem, type Clip } from "@/lib/files/clipboard.m
 import { defaultStartPath, formatBytes, formatWhen, splitPath } from "@/lib/files/format";
 import type { DirListing, Drive, FileCategory, FsEntry, PreviewPayload, SearchHit } from "@/lib/files/types";
 import { FileGlyph } from "@/components/file-icon";
+import { DriveMeters, type Volume } from "@/components/explorer/drive-meters";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -279,6 +281,8 @@ export function FileBrowserApp() {
   const [busy, setBusy] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
+  const [homeStart, setHomeStart] = useState<string | null>(null);
+  const [meters, setMeters] = useState<Volume[]>([]);
   const [folderOpen, setFolderOpen] = useState(false);
   const [folderName, setFolderName] = useState("");
   const [renameOpen, setRenameOpen] = useState(false);
@@ -499,6 +503,27 @@ export function FileBrowserApp() {
     clearSearch,
     openPath,
   ]);
+
+  // The first folder that opens is the home landing. The drive meters sit under it.
+  useEffect(() => {
+    if (listing && homeStart === null) setHomeStart(listing.path);
+  }, [listing, homeStart]);
+
+  useEffect(() => {
+    if (isPending || !user) return;
+    let alive = true;
+    fetch("/api/x/list?src=self&landing=1&path=/", { credentials: "same-origin" })
+      .then((res) => res.json())
+      .then((body: { ok?: boolean; entries?: unknown; volumes?: Volume[] }) => {
+        if (!alive || !body?.ok) return;
+        // The landing call lists the root, so the volumes come from the root entries.
+        if (Array.isArray(body.volumes) && body.volumes.length) setMeters(body.volumes);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isPending, user]);
 
   useEffect(() => {
     if (isPending || !user) return;
@@ -932,6 +957,12 @@ export function FileBrowserApp() {
   const showAppSettings = isAndroidApp();
   const showServerSettings = settingsOnThisPc(typeof window === "undefined" ? "" : window.location.hostname);
 
+  function openDriveFromMeter(davPath: string) {
+    const name = davPath.replace(/^\//, "");
+    const drive = drives.find((d) => (d.label || d.id) === name);
+    if (drive) void openPath(drive.path);
+  }
+
   function openSurfaceSettings() {
     if (showAppSettings) {
       const native = (window as Window & { DrivebayNative?: { openAppSettings?: () => void } }).DrivebayNative;
@@ -1111,6 +1142,12 @@ export function FileBrowserApp() {
             <Search />
           </IconBtn>
         </span>
+        <Button asChild variant="ghost" size="sm" className="shrink-0">
+          <Link to="/explorer" aria-label="Open the machines explorer">
+            <Monitor className="size-3.5" />
+            <span className="hidden sm:inline">Machines</span>
+          </Link>
+        </Button>
         <div className="hidden items-center gap-2 pl-1 md:flex">
           <span className="max-w-28 truncate text-xs text-fg-muted">{ownerName}</span>
           {showAppSettings ? (
@@ -1267,6 +1304,84 @@ export function FileBrowserApp() {
         </div>
       </nav>
 
+      {folderOpen || renameOpen || deleteOpen ? (
+        <div
+          className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-bg-elevated px-3 py-1.5 text-sm shadow-sm md:px-4"
+          role={deleteOpen ? "alertdialog" : "dialog"}
+          aria-label={folderOpen ? "New folder" : renameOpen ? "Rename" : "Delete"}
+          data-testid="action-bar"
+        >
+          {deleteOpen ? (
+            <>
+              <Trash2 className="size-4 shrink-0 text-danger" />
+              <span className="min-w-0 flex-1 truncate">
+                Delete{" "}
+                <span className="font-medium">
+                  {deleteTargets.length > 1 ? `${deleteTargets.length} items` : (deleteTargets[0] ?? selectedEntry)?.name}
+                </span>
+                ? This cannot be undone.
+              </span>
+              <Button size="sm" variant="danger" disabled={busy} onClick={() => void handleDelete()}>
+                {busy ? <Loader2 className="animate-spin" /> : null} Delete
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setDeleteOpen(false);
+                  setDeleteTargets([]);
+                }}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              <span className="font-medium">{folderOpen ? "New folder" : "Rename"}</span>
+              <Input
+                autoFocus
+                value={folderOpen ? folderName : renameValue}
+                onChange={(e) => (folderOpen ? setFolderName(e.target.value) : setRenameValue(e.target.value))}
+                onFocus={(e) => {
+                  if (!folderOpen) {
+                    const v = e.currentTarget.value;
+                    const dot = selectedEntry?.kind === "dir" ? -1 : v.lastIndexOf(".");
+                    e.currentTarget.setSelectionRange(0, dot > 0 ? dot : v.length);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void (folderOpen ? handleCreateFolder() : handleRename());
+                  if (e.key === "Escape") {
+                    setFolderOpen(false);
+                    setRenameOpen(false);
+                  }
+                }}
+                placeholder={folderOpen ? "Folder name" : "New name"}
+                className="h-8 min-w-40 flex-1 text-[13px]"
+                aria-label="Name"
+              />
+              <Button
+                size="sm"
+                disabled={busy || !(folderOpen ? folderName : renameValue).trim()}
+                onClick={() => void (folderOpen ? handleCreateFolder() : handleRename())}
+              >
+                {busy ? <Loader2 className="animate-spin" /> : null}
+                {folderOpen ? "Create" : "Rename"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setFolderOpen(false);
+                  setRenameOpen(false);
+                }}
+              >
+                Cancel
+              </Button>
+            </>
+          )}
+        </div>
+      ) : null}
       {clip ? (
         <div
           className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-bg-subtle px-3 py-1.5 text-sm md:px-4"
@@ -1358,6 +1473,9 @@ export function FileBrowserApp() {
           ) : null}
 
           <div className="min-h-0 flex-1 overflow-auto">
+            {meters.length && listing && homeStart !== null && listing.path === homeStart && !searchHits ? (
+              <DriveMeters volumes={meters} current="" onOpen={(p) => void openDriveFromMeter(p)} />
+            ) : null}
             {loading && !listing ? (
               <div className="grid h-full place-items-center text-fg-subtle">
                 <Loader2 className="size-6 animate-spin" />
@@ -1536,90 +1654,6 @@ export function FileBrowserApp() {
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-
-      <Dialog open={folderOpen} onOpenChange={setFolderOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>New folder</DialogTitle>
-            <DialogDescription>Created in the current directory.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-1.5">
-            <Label htmlFor="folder-name">Name</Label>
-            <Input
-              id="folder-name"
-              autoFocus
-              value={folderName}
-              onChange={(e) => setFolderName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void handleCreateFolder();
-              }}
-            />
-          </div>
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setFolderOpen(false)}>
-              Cancel
-            </Button>
-            <Button disabled={busy || !folderName.trim()} onClick={() => void handleCreateFolder()}>
-              Create
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Rename</DialogTitle>
-            <DialogDescription>Only the name changes — it stays in this folder.</DialogDescription>
-          </DialogHeader>
-          <Input
-            autoFocus
-            value={renameValue}
-            onChange={(e) => setRenameValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleRename();
-            }}
-          />
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setRenameOpen(false)}>
-              Cancel
-            </Button>
-            <Button disabled={busy || !renameValue.trim()} onClick={() => void handleRename()}>
-              Save
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={(open) => {
-          setDeleteOpen(open);
-          if (!open) setDeleteTargets([]);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              Delete {deleteTargets.length > 1 ? `${deleteTargets.length} items` : (deleteTargets[0] ?? selectedEntry)?.name}?
-            </DialogTitle>
-            <DialogDescription>
-              This cannot be undone
-              {(deleteTargets.length ? deleteTargets : selectedEntry ? [selectedEntry] : []).some((e) => e.kind === "dir")
-                ? " and removes everything inside."
-                : "."}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="danger" disabled={busy} onClick={() => void handleDelete()}>
-              Delete
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

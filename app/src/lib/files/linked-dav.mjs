@@ -8,7 +8,72 @@ import fs from "node:fs";
 import path from "node:path";
 import { grantForToken, normalizeShares, verifyPairToken } from "./linked-machines.mjs";
 
-const WRITE_METHODS = new Set(["PUT", "DELETE", "MKCOL", "MOVE"]);
+const WRITE_METHODS = new Set(["PUT", "DELETE", "MKCOL", "MOVE", "COPY"]);
+
+const MIME = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp",
+  svg: "image/svg+xml", ico: "image/x-icon", avif: "image/avif", heic: "image/heic",
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska", avi: "video/x-msvideo",
+  mp3: "audio/mpeg", wav: "audio/wav", flac: "audio/flac", aac: "audio/aac", ogg: "audio/ogg", m4a: "audio/mp4",
+  pdf: "application/pdf", json: "application/json", xml: "application/xml", zip: "application/zip",
+  txt: "text/plain; charset=utf-8", md: "text/plain; charset=utf-8", log: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8",
+  html: "text/plain; charset=utf-8", css: "text/css; charset=utf-8", js: "text/plain; charset=utf-8", ts: "text/plain; charset=utf-8",
+};
+
+export function mimeForName(name) {
+  const ext = String(name || "").toLowerCase().split(".").pop();
+  return MIME[ext] || "application/octet-stream";
+}
+
+/** Parse a single "bytes=a-b" range. null = no range, "bad" = unsatisfiable. */
+export function parseRange(header, size) {
+  const text = String(header || "").trim();
+  if (!text) return null;
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(text);
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  let start;
+  let end;
+  if (m[1] === "") {
+    const n = Number(m[2]);
+    if (n <= 0) return "bad";
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || start > end) return "bad";
+  return { start, end };
+}
+
+/** statfs of a drive with a time limit, so a dead network drive cannot stall a listing. */
+async function quotaOf(dir, ms = 2000) {
+  try {
+    const stats = await Promise.race([
+      fs.promises.statfs(dir),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]);
+    if (!stats) return null;
+    const total = Number(stats.blocks) * Number(stats.bsize);
+    const free = Number(stats.bavail) * Number(stats.bsize);
+    if (!Number.isFinite(total) || total <= 0) return null;
+    return { total, free, used: Math.max(0, total - free) };
+  } catch {
+    return null;
+  }
+}
+
+async function existsWithin(target, ms = 2000) {
+  try {
+    const st = await Promise.race([
+      fs.promises.stat(target),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]);
+    return st || null;
+  } catch {
+    return null;
+  }
+}
 
 function xmlEscape(value) {
   return String(value)
@@ -113,6 +178,8 @@ function propfindXml(prefix, nodes) {
     body.push(node.directory ? "<d:resourcetype><d:collection/></d:resourcetype>" : "<d:resourcetype/>");
     body.push(`<d:getcontentlength>${node.directory ? 0 : node.size}</d:getcontentlength>`);
     body.push(`<d:getlastmodified>${xmlEscape(httpDate(node.mtimeMs))}</d:getlastmodified>`);
+    if (node.quota) body.push(quotaXml(node.quota));
+    if (node.access) body.push(`<d:drivebay-access xmlns:d="DAV:">${node.access === "rw" ? "rw" : "ro"}</d:drivebay-access>`);
     body.push("</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>");
   }
   body.push("</d:multistatus>");
@@ -157,9 +224,11 @@ export function handleDav({
   displayName = "Drivebay",
   publicWrite = true,
   fullAccess = null,
+  serverMode = false,
+  trusted = false,
 }) {
   const verb = String(method || "GET").toUpperCase();
-  const allow = "OPTIONS, PROPFIND, GET, HEAD, PUT, DELETE, MKCOL, MOVE, LOCK, UNLOCK";
+  const allow = "OPTIONS, PROPFIND, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, LOCK, UNLOCK";
   if (verb === "OPTIONS") {
     return {
       status: 200,
@@ -167,19 +236,21 @@ export function handleDav({
       body: Buffer.alloc(0),
     };
   }
-  if (!directInternet && !remoteIsPrivate) {
+  // `trusted` is this machine's own signed-in file browser calling in-process. It skips the
+  // network and grant checks but still gets the same drives and the same server-lock policy.
+  if (!trusted && !directInternet && !remoteIsPrivate) {
     return text(403, "This machine only accepts Tailscale or LAN connections.");
   }
   const headerMap = {};
   for (const [key, value] of Object.entries(headers || {})) headerMap[key.toLowerCase()] = value;
-  if (!davAuthorized(headerMap.authorization, pairState)) {
+  if (!trusted && !davAuthorized(headerMap.authorization, pairState)) {
     return text(401, "Sign in required", { "WWW-Authenticate": 'Basic realm="Drivebay"' });
   }
   // A trusted own machine (joined with the join password and approved here) gets every
   // drive this machine shows locally. It is checked here on every request, against the
   // grant behind this token, and only for Tailscale or LAN peers. Everyone else gets the shared list.
-  const grant = grantForToken(pairState, parseBasic(headerMap.authorization)?.password || "");
-  const full = grant?.scope === "full" && remoteIsPrivate && fullAccess && Array.isArray(fullAccess.roots) && fullAccess.roots.length
+  const grant = trusted ? { scope: "full" } : grantForToken(pairState, parseBasic(headerMap.authorization)?.password || "");
+  const full = grant?.scope === "full" && (remoteIsPrivate || trusted) && fullAccess && Array.isArray(fullAccess.roots) && fullAccess.roots.length
     ? fullAccess
     : null;
   const normalized = full
@@ -199,6 +270,7 @@ export function handleDav({
     if (where.kind === "root") return text(403, full ? "Pick a drive first." : "Nothing is shared at the root.");
     if (where.share.access !== "rw") return text(403, "That folder is read-only.");
     if (full) {
+      if (verb === "COPY" && policy.allowUpload === false) return text(403, "Copying here is turned off on this machine.");
       if (verb === "PUT" && policy.allowUpload === false) return text(403, "Uploads are turned off on this machine.");
       if (verb === "DELETE" && policy.allowDelete === false) return text(403, "Delete is turned off on this machine.");
       if (verb === "MOVE" && policy.allowRename === false) return text(403, "Rename and move are turned off on this machine.");
@@ -206,12 +278,13 @@ export function handleDav({
     }
   }
 
-  if (verb === "PROPFIND") return propfind(prefix, normalized, parts, where, depth, displayName);
-  if (verb === "GET" || verb === "HEAD") return readFile(where, verb === "HEAD");
-  if (verb === "PUT") return putFile(where, body);
+  if (verb === "PROPFIND") return serverMode ? propfindAsync(prefix, normalized, parts, where, depth, displayName) : propfind(prefix, normalized, parts, where, depth, displayName);
+  if (verb === "GET" || verb === "HEAD") return readFile(where, verb === "HEAD", headerMap.range, serverMode);
+  if (verb === "PUT") return putFile(where, body, serverMode);
+  if (verb === "COPY") return copyPath(normalized, where, headerMap.destination, headerMap.overwrite, prefix);
   if (verb === "DELETE") return deletePath(where);
   if (verb === "MKCOL") return mkcol(where);
-  if (verb === "MOVE") return movePath(normalized, where, headerMap.destination, prefix);
+  if (verb === "MOVE") return movePath(normalized, where, headerMap.destination, prefix, headerMap.overwrite);
   if (verb === "LOCK") return lock(prefix, parts);
   if (verb === "UNLOCK") return { status: 204, headers: { "content-length": "0" }, body: Buffer.alloc(0) };
   return text(405, "Method not allowed", { Allow: allow });
@@ -226,6 +299,57 @@ function nodeInfo(real, name, href) {
     size: st.isDirectory() ? 0 : st.size,
     mtimeMs: st.mtimeMs,
   };
+}
+
+/** PROPFIND with drive sizes. Runs off the request thread so a slow drive cannot stall the server. */
+function propfindAsync(prefix, shares, parts, where, depth, displayName = "Drivebay") {
+  const atRoot = where.kind === "root";
+  const atShare = where.kind === "file" && where.rel.length === 0;
+  if (!atRoot && !atShare) return propfind(prefix, shares, parts, where, depth, displayName);
+  return {
+    status: 207,
+    headers: {},
+    body: Buffer.alloc(0),
+    perform: async () => {
+      if (atRoot) {
+        const rootName = String(displayName || "Drivebay").replace(/[\r\n\0]/g, " ").trim().slice(0, 80) || "Drivebay";
+        const nodes = [{ name: rootName, href: `${prefix}/`, directory: true, size: 0, mtimeMs: Date.now() }];
+        if (depth !== "0") {
+          const found = await Promise.all(
+            shares.folders.map(async (folder) => {
+              const st = await existsWithin(folder.path);
+              if (!st) return null;
+              const quota = await quotaOf(folder.path);
+              return {
+                name: folder.name,
+                href: `${prefix}/${encodeURIComponent(folder.name)}/`,
+                directory: true,
+                size: 0,
+                mtimeMs: st.mtimeMs,
+                quota,
+                access: folder.access,
+              };
+            }),
+          );
+          for (const node of found) if (node) nodes.push(node);
+        }
+        return xml(propfindXml(prefix, nodes));
+      }
+      const base = propfind(prefix, shares, parts, where, depth, displayName);
+      if (base.status !== 207) return base;
+      const quota = await quotaOf(where.share.path);
+      if (!quota) return base;
+      const textBody = base.body.toString("utf8");
+      const first = textBody.indexOf("</d:prop>");
+      if (first < 0) return base;
+      const injected = textBody.slice(0, first) + quotaXml(quota) + textBody.slice(first);
+      return xml(Buffer.from(injected, "utf8"));
+    },
+  };
+}
+
+function quotaXml(quota) {
+  return `<d:quota-available-bytes>${quota.free}</d:quota-available-bytes><d:quota-used-bytes>${quota.used}</d:quota-used-bytes>`;
 }
 
 function propfind(prefix, shares, parts, where, depth, displayName = "Drivebay") {
@@ -290,28 +414,51 @@ function xml(body) {
   };
 }
 
-function readFile(where, head) {
+function readFile(where, head, rangeHeader, serverMode = false) {
   if (where.kind !== "file" || !fs.existsSync(where.real)) return text(404, "Missing");
   const st = fs.statSync(where.real);
   if (st.isDirectory()) return text(405, "Folder");
+  const type = mimeForName(path.basename(where.real));
+  const base = {
+    "content-type": type,
+    "accept-ranges": "bytes",
+    "cache-control": "no-store",
+    "last-modified": httpDate(st.mtimeMs),
+  };
+  const range = parseRange(rangeHeader, st.size);
+  if (range === "bad") {
+    return { status: 416, headers: { ...base, "content-range": `bytes */${st.size}`, "content-length": "0" }, body: Buffer.alloc(0) };
+  }
+  const start = range ? range.start : 0;
+  const end = range ? range.end : st.size - 1;
+  const length = st.size === 0 ? 0 : end - start + 1;
   return {
-    status: 200,
+    status: range ? 206 : 200,
     headers: {
-      "content-type": "application/octet-stream",
-      "content-length": String(st.size),
-      "accept-ranges": "bytes",
-      "cache-control": "no-store",
+      ...base,
+      "content-length": String(length),
+      ...(range ? { "content-range": `bytes ${start}-${end}/${st.size}` } : {}),
     },
-    body: head ? Buffer.alloc(0) : fs.readFileSync(where.real),
-    filePath: where.real,
+    body: head || length === 0 || serverMode ? Buffer.alloc(0) : fs.readFileSync(where.real).subarray(start, end + 1),
+    // The server streams this file from disk instead of reading it into memory.
+    filePath: head || length === 0 ? undefined : where.real,
+    fileStart: start,
+    fileEnd: end,
   };
 }
 
-function putFile(where, body) {
+function putFile(where, body, serverMode = false) {
   if (where.kind !== "file" || !where.rel.length) return text(409, "Cannot write");
   const parent = path.dirname(where.real);
   if (!realInside(where.share.path, parent)) return text(403, "That path is not shared.");
+  try {
+    if (fs.existsSync(where.real) && fs.statSync(where.real).isDirectory()) return text(409, "That name is a folder.");
+  } catch {
+    /* fall through to the write */
+  }
   fs.mkdirSync(parent, { recursive: true });
+  // The caller streams the upload to this path (through a temp file) so big files never sit in memory.
+  if (serverMode) return { ...text(201, ""), writeTo: where.real };
   fs.writeFileSync(where.real, body);
   return text(201, "");
 }
@@ -332,7 +479,39 @@ function mkcol(where) {
   return text(201, "");
 }
 
-function movePath(shares, where, destination, prefix) {
+function destinationParts(destination, prefix) {
+  const raw = String(destination || "");
+  const pathOnly = raw.includes("://") ? raw.slice(raw.indexOf("/", raw.indexOf("://") + 3)) : raw;
+  return davParts(pathOnly, prefix);
+}
+
+function copyPath(shares, where, destination, overwrite, prefix) {
+  if (!destination) return text(400, "Missing Destination");
+  const parts = destinationParts(destination, prefix);
+  if (!parts) return text(400, "Bad Destination");
+  const target = locate(shares, parts);
+  if (target.kind !== "file" || target.share.access !== "rw" || !target.rel.length) return text(403, "That path is not shared.");
+  if (where.kind !== "file" || !fs.existsSync(where.real)) return text(404, "Missing");
+  if (target.real === where.real || target.real.startsWith(where.real + path.sep)) return text(409, "Cannot copy a folder into itself.");
+  const exists = fs.existsSync(target.real);
+  if (exists && String(overwrite || "T").toUpperCase() === "F") return text(412, "Already exists");
+  return {
+    status: 201,
+    headers: {},
+    body: Buffer.alloc(0),
+    perform: async () => {
+      try {
+        await fs.promises.mkdir(path.dirname(target.real), { recursive: true });
+        await fs.promises.cp(where.real, target.real, { recursive: true, force: true, errorOnExist: false });
+        return text(exists ? 204 : 201, "");
+      } catch (err) {
+        return text(err?.code === "ENOSPC" ? 507 : 409, "Could not copy.");
+      }
+    },
+  };
+}
+
+function movePath(shares, where, destination, prefix, overwrite) {
   if (!destination) return text(400, "Missing Destination");
   const raw = String(destination);
   const pathOnly = raw.includes("://") ? raw.slice(raw.indexOf("/", raw.indexOf("://") + 3)) : raw;
@@ -343,8 +522,15 @@ function movePath(shares, where, destination, prefix) {
     return text(403, "That path is not shared.");
   }
   if (where.kind !== "file") return text(404, "Missing");
+  if (fs.existsSync(target.real) && String(overwrite || "T").toUpperCase() === "F") return text(412, "Already exists");
   fs.mkdirSync(path.dirname(target.real), { recursive: true });
-  fs.renameSync(where.real, target.real);
+  try {
+    fs.renameSync(where.real, target.real);
+  } catch (err) {
+    if (err?.code !== "EXDEV") return text(409, "Could not move.");
+    fs.cpSync(where.real, target.real, { recursive: true, force: true });
+    fs.rmSync(where.real, { recursive: true, force: true });
+  }
   return text(201, "");
 }
 

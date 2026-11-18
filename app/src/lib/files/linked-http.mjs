@@ -90,6 +90,7 @@ export async function handleLinkedHttp({
   reachMode = "both",
   fullAccess = null,
   joinDeps = {},
+  serverMode = false,
 }) {
   const verb = String(method || "GET").toUpperCase();
   const pathname = String(path || "").split("?")[0];
@@ -124,6 +125,7 @@ export async function handleLinkedHttp({
       displayName: identity?.displayName || "Drivebay",
       publicWrite: writeOk,
       fullAccess: typeof fullAccess === "function" ? await fullAccess() : fullAccess,
+      serverMode,
     });
   }
   if (!pathname.startsWith("/api/link/")) return null;

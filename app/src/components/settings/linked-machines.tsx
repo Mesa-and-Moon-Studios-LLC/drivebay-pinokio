@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,7 +21,6 @@ import {
   signOutMesa,
 } from "@/lib/files/linked-machines.functions";
 import { VaultLock } from "@/components/settings/vault-lock";
-import { LinkedBrowsePanel } from "@/components/settings/linked-browse";
 import { RemoteAccessBanner } from "@/components/remote-access-banner";
 import {
   bridgeStartUrl,
@@ -700,8 +700,10 @@ export function MyMachinesSection() {
             {machine.self ? null : (
               <>
                 {granted ? (
-                  <Button type="button" size="sm" disabled={busy} onClick={() => setBrowsing({ machineId: machine.machineId, title: machine.displayName })}>
-                    Open drives
+                  <Button asChild type="button" size="sm" disabled={busy}>
+                    <Link to="/explorer" search={{ src: machine.machineId }}>
+                      Open drives
+                    </Link>
                   </Button>
                 ) : (
                   <Button type="button" size="sm" disabled={busy} onClick={() => void join(machine)} data-testid="own-machine-join">
@@ -753,13 +755,6 @@ export function MyMachinesSection() {
           </div>
           );
         })}
-        {browsing ? (
-          <LinkedBrowsePanel
-            machineId={browsing.machineId}
-            title={browsing.title}
-            onClose={() => setBrowsing(null)}
-          />
-        ) : null}
         <p className="text-xs text-fg-muted">
           <span className="text-fg">Join</span> uses your join password and waits for a trusted device on that machine
           to approve. Linked machines also mount in {status?.explorer?.placeName || "Explorer"} under the device name

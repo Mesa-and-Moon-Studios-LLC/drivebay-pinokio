@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { ArrowLeft, ExternalLink, HardDrive, Loader2, LogOut, Save } from "lucide-react";
+import { ArrowLeft, ExternalLink, FolderOpen, HardDrive, Loader2, LogOut, Save } from "lucide-react";
 import { toast } from "sonner";
 import { authClient, signOut } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -415,6 +415,12 @@ function SettingsPage() {
         <span className="font-mono text-[11px] tracking-[0.16em] text-fg-subtle uppercase">Settings</span>
         <span className="font-mono text-[11px] text-fg-subtle">{APP_VERSION}</span>
         <div className="ml-auto flex items-center gap-2">
+          <Button asChild variant="secondary" size="sm" data-testid="open-explorer">
+            <Link to="/explorer">
+              <FolderOpen className="size-3.5" />
+              Files
+            </Link>
+          </Button>
           <span className="hidden max-w-28 truncate text-xs text-fg-muted sm:block">{ownerName}</span>
           <Button variant="ghost" size="sm" onClick={() => void signOut("/login")}>
             <LogOut className="size-3.5" />
