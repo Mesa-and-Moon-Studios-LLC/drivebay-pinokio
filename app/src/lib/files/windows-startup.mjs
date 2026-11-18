@@ -64,6 +64,8 @@ export function decideLauncherAction(input = {}) {
   if (serviceRole) return "start";
   if (serviceState === "running" || serviceState === "starting") return "attach";
   if ((pidAlive || portInUse) && looksLikeDrivebay) return "attach";
+  // unmanaged: unit may exist, but systemd/launchd is not available to manage it.
+  // Do not refuse to start, so a fallback launcher or restart loop can keep the server up.
   if (serviceState === "stopped" || serviceState === "stopping") return "service-stopped";
   if (portInUse) return "port-busy";
   return "start";
@@ -200,6 +202,52 @@ export function isStandaloneWindows(env = process.env, platform = process.platfo
   return String(env.DRIVEBAY_STANDALONE || "") === "true" || Boolean(String(env.DRIVEBAY_LAUNCHER || "").trim());
 }
 
+export function isStandaloneDesktop(env = process.env, platform = process.platform) {
+  if (platform !== "win32" && platform !== "darwin" && platform !== "linux") return false;
+  if (String(env.DRIVEBAY_PINOKIO || "") === "true") return false;
+  return String(env.DRIVEBAY_STANDALONE || "") === "true" || Boolean(String(env.DRIVEBAY_LAUNCHER || "").trim());
+}
+
+export function startupCopy(platform) {
+  if (platform === "darwin") {
+    return {
+      loginLabel: "Start when I sign in",
+      serviceLabel: "Start with the computer (service)",
+      loginDescription:
+        "Starts the Drivebay server when you sign in to this Mac. No administrator permission needed.",
+      serviceDescription:
+        "Starts at Mac boot, even when no one is signed in. macOS will ask for administrator permission once.",
+      note: "Finder and desktop mounts only appear after you sign in.",
+      unavailable: "Startup options are only on the Drivebay desktop app.",
+      serviceSuccess: "Drivebay will start with this Mac, even when no one is signed in.",
+    };
+  }
+  if (platform === "linux") {
+    return {
+      loginLabel: "Start when I sign in",
+      serviceLabel: "Start with the computer (service)",
+      loginDescription:
+        "Starts the Drivebay server when you sign in to this computer. No administrator permission needed.",
+      serviceDescription:
+        "Starts at boot, even when no one is signed in. You will be asked for administrator permission once.",
+      note: "Desktop mounts only appear after you sign in.",
+      unavailable: "Startup options are only on the Drivebay desktop app.",
+      serviceSuccess: "Drivebay will start with the computer, even when no one is signed in.",
+    };
+  }
+  return {
+    loginLabel: "Start when I sign in",
+    serviceLabel: "Start with Windows (service)",
+    loginDescription:
+      "Starts the Drivebay tray and server when you sign in to Windows. No administrator permission needed.",
+    serviceDescription:
+      "Starts at Windows boot, even when no one is signed in. Windows will ask for administrator permission once.",
+    note: "Mapped drive letters such as P: and Q: only appear after you sign in to Windows.",
+    unavailable: "Windows startup options are only on the Drivebay desktop app for Windows.",
+    serviceSuccess: "Drivebay will start with Windows, even when no one is signed in.",
+  };
+}
+
 export function restartFlagPath(home) {
   return `${String(home || "").replace(/[\\/]+$/, "")}/${RESTART_FLAG}`.replace(/\\/g, "/").replace(/\//g, requirePathSep(home));
 }
@@ -247,10 +295,12 @@ export function parseHelperOutput(text) {
 
 export function publicStartupStatus(input = {}) {
   const available = Boolean(input.available);
+  const platform = input.platform || (available ? "win32" : "other");
+  const copy = startupCopy(platform);
   const mode = available ? inferMode(input.serviceInstalled, input.loginEnabled) : "off";
   return {
     available,
-    platform: input.platform || "other",
+    platform,
     mode,
     loginEnabled: available && mode === "login",
     serviceEnabled: available && mode === "service",
@@ -260,8 +310,11 @@ export function publicStartupStatus(input = {}) {
     needsAdminForService: true,
     home: String(input.home || ""),
     installDir: String(input.installDir || ""),
-    note: available
-      ? "Mapped drive letters such as P: and Q: only appear after you sign in to Windows."
-      : "Windows startup options are only on the Drivebay desktop app for Windows.",
+    loginLabel: copy.loginLabel,
+    serviceLabel: copy.serviceLabel,
+    loginDescription: copy.loginDescription,
+    serviceDescription: copy.serviceDescription,
+    serviceSuccess: copy.serviceSuccess,
+    note: available ? copy.note : copy.unavailable,
   };
 }

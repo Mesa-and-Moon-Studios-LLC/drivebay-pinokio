@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { isPortFree, readConfig, readJson, resolveListenPort, usernameToEmail } from "./lib.mjs";
 import { readInstalledVersion, writeUpdateStatus } from "./update-policy.mjs";
 import { consumeRestartFlag, decideLauncherAction, parseScQuery } from "./windows-startup.mjs";
+import { parseLaunchctlOutput, parseSystemctlOutput, LINUX_SYSTEM_UNIT, MAC_DAEMON_LABEL } from "./unix-startup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -73,17 +74,47 @@ function pidAlive(pid) {
 }
 
 function queryServiceState() {
-  if (process.platform !== "win32") return "absent";
-  try {
-    const out = execFileSync("sc.exe", ["query", "Drivebay"], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 5000,
-    });
-    return parseScQuery(out).state;
-  } catch (err) {
-    return parseScQuery(String(err.stdout || err.stderr || err.message || "")).state;
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync("sc.exe", ["query", "Drivebay"], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 5000,
+      });
+      return parseScQuery(out).state;
+    } catch (err) {
+      return parseScQuery(String(err.stdout || err.stderr || err.message || "")).state;
+    }
   }
+  if (process.platform === "darwin") {
+    try {
+      const out = execFileSync("launchctl", ["print", `system/${MAC_DAEMON_LABEL}`], {
+        encoding: "utf8",
+        timeout: 5000,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return parseLaunchctlOutput(out).state;
+    } catch (err) {
+      return parseLaunchctlOutput(String(err.stdout || err.stderr || err.message || "")).state;
+    }
+  }
+  if (process.platform === "linux") {
+    try {
+      const out = execFileSync(
+        "systemctl",
+        ["show", LINUX_SYSTEM_UNIT, "-p", "LoadState", "-p", "ActiveState", "-p", "SubState"],
+        { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const parsed = parseSystemctlOutput(out);
+      if (!parsed.available) return "unmanaged";
+      return parsed.state;
+    } catch (err) {
+      const parsed = parseSystemctlOutput(String(err.stdout || err.stderr || err.message || ""));
+      if (!parsed.available) return "unmanaged";
+      return parsed.state;
+    }
+  }
+  return "absent";
 }
 
 
@@ -389,7 +420,7 @@ async function main() {
   if (action === "service-stopped") {
     log(
       home,
-      "The Drivebay Windows service is installed but stopped. Start it from Settings or the Services app. This copy will not start a second server.",
+      "The Drivebay service is installed but stopped. Start it from Settings. This copy will not start a second server.",
     );
     process.exitCode = 1;
     return;

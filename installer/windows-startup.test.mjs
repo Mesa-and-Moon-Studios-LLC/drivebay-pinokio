@@ -13,6 +13,7 @@ import {
   decideLauncherAction,
   decideTrayAction,
   inferMode,
+  isStandaloneDesktop,
   isStandaloneWindows,
   loginCommand,
   modeAfterToggle,
@@ -71,6 +72,11 @@ test("the launcher attaches to a running service instead of starting a second se
   );
   assert.equal(decideLauncherAction({ serviceState: "stopped" }), "service-stopped");
   assert.equal(decideLauncherAction({ portInUse: true, looksLikeDrivebay: false }), "port-busy");
+  assert.equal(decideLauncherAction({ serviceState: "unmanaged" }), "start");
+  assert.equal(
+    decideLauncherAction({ serviceState: "unmanaged", portInUse: true, looksLikeDrivebay: true }),
+    "attach",
+  );
   assert.equal(decideLauncherAction({}), "start");
 
   const running = decideTrayAction({ serviceState: "running", alreadyUp: true });
@@ -158,6 +164,10 @@ test("startup.json, helper output, and the restart flag round-trip", () => {
   assert.equal(isStandaloneWindows({ DRIVEBAY_STANDALONE: "true" }, "win32"), true);
   assert.equal(isStandaloneWindows({ DRIVEBAY_STANDALONE: "true" }, "linux"), false);
   assert.equal(isStandaloneWindows({ DRIVEBAY_PINOKIO: "true", DRIVEBAY_STANDALONE: "true" }, "win32"), false);
+  assert.equal(isStandaloneDesktop({ DRIVEBAY_STANDALONE: "true" }, "linux"), true);
+  assert.equal(isStandaloneDesktop({ DRIVEBAY_STANDALONE: "true" }, "darwin"), true);
+  assert.equal(isStandaloneDesktop({ DRIVEBAY_PINOKIO: "true", DRIVEBAY_STANDALONE: "true" }, "linux"), false);
+  assert.equal(isStandaloneDesktop({ DRIVEBAY_LAUNCHER: "/opt/drivebay/launcher.mjs" }, "linux"), true);
   const hidden = publicStartupStatus({ available: false });
   assert.equal(hidden.available, false);
   const shown = publicStartupStatus({ available: true, serviceInstalled: true, serviceRunning: true, serviceState: "running" });
@@ -172,7 +182,9 @@ test("settings shows two sliders, the helper elevates, and uninstall removes the
   assert.match(settings, /WindowsStartupCard/);
   const card = fs.readFileSync(path.join(root, "app/src/components/settings/windows-startup.tsx"), "utf8");
   assert.match(card, /Start when I sign in/);
-  assert.match(card, /Start with Windows \(service\)/);
+  assert.match(card, /status.serviceLabel \|\| "Start with the computer \(service\)"/);
+  assert.match(card, /startup-login/);
+  assert.match(card, /startup-service/);
   assert.match(card, /role="switch"/);
   assert.match(card, /sm:grid-cols-2/);
   assert.match(card, /setStartupMode/);

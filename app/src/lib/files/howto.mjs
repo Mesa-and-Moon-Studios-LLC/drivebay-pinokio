@@ -143,19 +143,19 @@ export const howToSections = [
     ],
   },
   {
-    title: "Start Drivebay with Windows",
+    title: "Start Drivebay with this computer",
     blocks: [
       {
         kind: "p",
-        text: "On the Windows desktop app, Settings has two sliders side by side: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it.",
+        text: "On the Windows, Mac, and Linux desktop apps, Settings has two sliders side by side: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it. These options are hidden in Pinokio and in the Android app.",
       },
       {
         kind: "p",
-        text: "Start when I sign in uses the current per-user launcher and tray. It starts after you sign in to Windows and does not need administrator permission.",
+        text: "Start when I sign in does not need administrator permission. On Windows it starts the tray and server after you sign in. On a Mac it uses a LaunchAgent. On Linux it uses a systemd user service, or a desktop autostart entry if systemd is not available for your session.",
       },
       {
         kind: "p",
-        text: "Start with Windows (service) installs a Windows service that starts at boot, even when no one is signed in. Windows will ask for administrator permission once. The service uses the same config, keys, and data folder as your existing install. Mapped drive letters such as P: and Q: only appear after you sign in. The tray still shows status after you sign in, and it does not start a second server.",
+        text: "Start with the computer installs a boot service that starts even when no one is signed in. You will be asked for administrator permission once. On Windows this is a Windows service, on a Mac a LaunchDaemon that runs as your user, and on Linux a systemd system unit that runs as your user. The service uses the same config, keys, and data folder as your existing install. The launcher and tray attach to that server instead of starting a second copy. Mapped drive letters and Finder or desktop mounts only appear after you sign in.",
       },
     ],
   },
@@ -188,7 +188,7 @@ export const howToSections = [
       },
       {
         kind: "p",
-        text: "Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the Windows service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.",
+        text: "Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the boot service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.",
       },
     ],
   },

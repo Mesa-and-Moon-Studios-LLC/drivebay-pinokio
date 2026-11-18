@@ -7,7 +7,7 @@ The standalone Drivebay app for Windows can start in two ways. Settings on this 
 
 Turning one slider on turns the other off. Both can be off, and then Drivebay only starts when you open it. The tray menu has the same two choices.
 
-These options are only on the Windows desktop app. They are hidden on macOS, Linux, Pinokio, and in the Android app.
+macOS and Linux have the same two sliders. See [desktop-startup.md](desktop-startup.md). These options are hidden in Pinokio and in the Android app.
 
 ## Start when I sign in
 

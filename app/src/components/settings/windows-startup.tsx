@@ -8,12 +8,18 @@ type StartupMode = "off" | "login" | "service";
 
 type Status = {
   available: boolean;
+  platform?: string;
   mode: StartupMode;
   loginEnabled: boolean;
   serviceEnabled: boolean;
   serviceInstalled?: boolean;
   serviceRunning?: boolean;
   needsAdminForService?: boolean;
+  loginLabel?: string;
+  serviceLabel?: string;
+  loginDescription?: string;
+  serviceDescription?: string;
+  serviceSuccess?: string;
   note?: string;
 };
 
@@ -107,7 +113,7 @@ export function WindowsStartupCard() {
         toast.error(saved.error);
         return;
       }
-      if (next === "service") toast.success("Drivebay will start with Windows, even when no one is signed in.");
+      if (next === "service") toast.success(saved.serviceSuccess || "Drivebay will start with the computer, even when no one is signed in.");
       else if (next === "login") toast.success("Drivebay will start when you sign in.");
       else toast.success("Drivebay will not start automatically.");
     } catch (err) {
@@ -129,16 +135,22 @@ export function WindowsStartupCard() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <SliderSwitch
             id="startup-login"
-            label="Start when I sign in"
-            description="Starts the Drivebay tray and server when you sign in to Windows. No administrator permission needed."
+            label={status.loginLabel || "Start when I sign in"}
+            description={
+              status.loginDescription ||
+              "Starts the Drivebay server when you sign in. No administrator permission needed."
+            }
             checked={status.mode === "login"}
             disabled={busy}
             onCheckedChange={(on) => void apply(on ? "login" : "off")}
           />
           <SliderSwitch
             id="startup-service"
-            label="Start with Windows (service)"
-            description="Starts at Windows boot, even when no one is signed in. Windows will ask for administrator permission once."
+            label={status.serviceLabel || "Start with the computer (service)"}
+            description={
+              status.serviceDescription ||
+              "Starts at boot, even when no one is signed in. You will be asked for administrator permission once."
+            }
             checked={status.mode === "service"}
             disabled={busy}
             onCheckedChange={(on) => void apply(on ? "service" : "off")}
@@ -155,3 +167,5 @@ export function WindowsStartupCard() {
     </section>
   );
 }
+
+export { WindowsStartupCard as StartupCard };

@@ -121,12 +121,12 @@ Each release has an unsigned tarball per platform: `drivebay-server-darwin-arm64
 1. Download the tarball for this computer from [GitHub Releases](https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/releases/latest).
 2. Unpack it: `mkdir drivebay && tar -xzf drivebay-server-*.tar.gz -C drivebay && cd drivebay`
 3. macOS only: the build is unsigned, so clear the download quarantine once: `xattr -dr com.apple.quarantine .`
-4. Run `bash unix/install.sh`. It asks for Tailscale, Tailscale + Local, or Regular mode, a port (8765), a username, and a password of at least 8 characters. Linux starts a systemd user service. macOS starts a LaunchAgent. Both start Drivebay at login. Without a login item it starts Drivebay in the background.
+4. Run `bash unix/install.sh`. It asks for Tailscale, Tailscale + Local, or Regular mode, a port (8765), a username, and a password of at least 8 characters. A first install starts Drivebay when you sign in (a LaunchAgent on macOS, a systemd user service on Linux, or a desktop autostart entry if a user systemd session is not available). Settings can later switch that to a boot service, or turn both off. Without a login item it starts Drivebay in the background.
 5. Open `http://127.0.0.1:<port>/settings` on this computer.
 
 To update, run `bash unix/install.sh` from a newer tarball. It keeps the account, port, and settings and ends with `Drivebay updated to <version>`. Stop with `~/.local/bin/drivebay --stop`.
 
-`bash ~/.local/share/drivebay/program/uninstall.sh` removes the program, the command, and the login item. It asks before deleting the account. `DRIVEBAY_UNINSTALL_KEEP_DATA=1` keeps the account. `DRIVEBAY_UNINSTALL_FORCE=1` deletes it without asking.
+`bash ~/.local/share/drivebay/program/uninstall.sh` removes the program, the command, the login item, and the boot service if one was installed. It asks before deleting the account. `DRIVEBAY_UNINSTALL_KEEP_DATA=1` keeps the account. `DRIVEBAY_UNINSTALL_FORCE=1` deletes it without asking.
 
 Signing and notarization stay off until `DRIVEBAY_CODESIGN_IDENTITY` and `DRIVEBAY_NOTARY_PROFILE` are set. `unix/sign-mac.sh` prints those steps and does not embed a key.
 
@@ -142,7 +142,7 @@ The Android app can share folders you pick as a WebDAV drive on Tailscale or the
 
 - Browse folders, preview images and text, upload, new folder, rename, delete.
 - Click **Lock** when you walk away.
-- Open **Settings** for password, port, version, and feature requests. On Windows, Settings also has sliders to start Drivebay when you sign in, or as a Windows service at boot.
+- Open **Settings** for password, port, version, and feature requests. On Windows, Mac, and Linux, Settings also has sliders to start Drivebay when you sign in, or as a boot service.
 - Use **Update** in Pinokio if this repo changes.
 
 ## Safety
@@ -221,13 +221,13 @@ Pick Static to keep the same port every start, or Random to get a new port each 
 
 Save the port, then stop Drivebay and start it again. In Pinokio, stop it there and click Start. From the tray icon, restart the server. If you use Regular or Both, update the router forward to the new port.
 
-### Start Drivebay with Windows
+### Start Drivebay with this computer
 
-On the Windows desktop app, Settings has two sliders side by side: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it.
+On the Windows, Mac, and Linux desktop apps, Settings has two sliders side by side: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it. These options are hidden in Pinokio and in the Android app.
 
-Start when I sign in uses the current per-user launcher and tray. It starts after you sign in to Windows and does not need administrator permission.
+Start when I sign in does not need administrator permission. On Windows it starts the tray and server after you sign in. On a Mac it uses a LaunchAgent. On Linux it uses a systemd user service, or a desktop autostart entry if systemd is not available for your session.
 
-Start with Windows (service) installs a Windows service that starts at boot, even when no one is signed in. Windows will ask for administrator permission once. The service uses the same config, keys, and data folder as your existing install. Mapped drive letters such as P: and Q: only appear after you sign in. The tray still shows status after you sign in, and it does not start a second server.
+Start with the computer installs a boot service that starts even when no one is signed in. You will be asked for administrator permission once. On Windows this is a Windows service, on a Mac a LaunchDaemon that runs as your user, and on Linux a systemd system unit that runs as your user. The service uses the same config, keys, and data folder as your existing install. The launcher and tray attach to that server instead of starting a second copy. Mapped drive letters and Finder or desktop mounts only appear after you sign in. See [docs/desktop-startup.md](docs/desktop-startup.md).
 
 ### Update Drivebay and uninstall
 
@@ -247,7 +247,7 @@ To uninstall, paste this in PowerShell:
 irm https://raw.githubusercontent.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/main/uninstall.ps1 | iex
 ```
 
-Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the Windows service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.
+Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the boot service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.
 
 ### Reset a forgotten password
 
@@ -328,8 +328,11 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ## Changelog
 
+### 3.38.15 (not released)
+Invited users can join a network with their Google or Apple account, a separate user join password, and an approval on a trusted admin device. They start with a read-only Shared folder and their own private folder. The owner grants anything else, and can revoke access at any time.
+
 ### 3.38.14 (not released)
-- On the Windows desktop app, Settings has two sliders: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. The service starts at boot even when no one is signed in, uses your existing data folder, and the tray attaches instead of starting a second server. Mapped drive letters such as P: and Q: only appear after you sign in.
+- On the Windows, Mac, and Linux desktop apps, Settings has two sliders: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. The sliders are hidden in Pinokio and in the Android app. The boot service starts even when no one is signed in, uses your existing data folder, and the launcher and tray attach instead of starting a second server. Mapped drive letters and Finder or desktop mounts only appear after you sign in.
 
 ### 3.38.1
 - The remote-access banner is now titled "Unprotected port forward on — reachable from the internet, outside Tailscale," with the mode, time left, and an Off now button. The description says the open port uses plain HTTP, so traffic is not encrypted, and that opening files still takes a signed-in account, a paired device, or an API token. Mesa and Moon cannot see your transfers or your devices.

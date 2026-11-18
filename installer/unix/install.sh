@@ -146,14 +146,19 @@ if [[ -d "$SOURCE/app" ]]; then
   rm -rf "$HOME_DIR/program/app"
   cp -R "$SOURCE/app" "$HOME_DIR/program/app"
 fi
-for name in launcher.mjs lib.mjs reset-password.mjs update-policy.mjs update-apply.mjs phone-drive.mjs phone-drive-lib.mjs VERSION.txt version-manifest.json; do
+for name in launcher.mjs lib.mjs reset-password.mjs update-policy.mjs update-apply.mjs phone-drive.mjs phone-drive-lib.mjs windows-startup.mjs unix-startup.mjs VERSION.txt version-manifest.json; do
   if [[ -f "$SOURCE/$name" ]]; then
     cp "$SOURCE/$name" "$HOME_DIR/program/$name"
   fi
 done
+mkdir -p "$HOME_DIR/program/unix"
 if [[ -f "$SOURCE/unix/uninstall.sh" ]]; then
   cp "$SOURCE/unix/uninstall.sh" "$HOME_DIR/program/uninstall.sh"
   chmod +x "$HOME_DIR/program/uninstall.sh"
+fi
+if [[ -f "$SOURCE/unix/set-startup.sh" ]]; then
+  cp "$SOURCE/unix/set-startup.sh" "$HOME_DIR/program/unix/set-startup.sh"
+  chmod +x "$HOME_DIR/program/unix/set-startup.sh"
 fi
 
 if [[ "${DRIVEBAY_SKIP_NODE:-}" != "1" ]]; then
@@ -222,6 +227,15 @@ EOF
 chmod +x "$BIN_DIR/drivebay"
 
 start_login() {
+  if [[ -x "$HOME_DIR/program/unix/set-startup.sh" ]]; then
+    bash "$HOME_DIR/program/unix/set-startup.sh" --mode login --home "$HOME_DIR" --install-dir "$HOME_DIR/program" --bin-dir "$BIN_DIR" >/dev/null || true
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      say "Drivebay starts when you log in to this Mac."
+    else
+      say "Drivebay starts when you log in."
+    fi
+    return
+  fi
   if [[ "$(uname -s)" == "Darwin" ]]; then
     plist="$HOME/Library/LaunchAgents/com.mesaandmoon.drivebay.plist"
     mkdir -p "$HOME/Library/LaunchAgents"
@@ -239,7 +253,7 @@ EOF
     launchctl bootout "gui/$(id -u)/com.mesaandmoon.drivebay" >/dev/null 2>&1 || true
     launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 || launchctl load "$plist" >/dev/null 2>&1 || true
     say "Drivebay starts when you log in to this Mac."
-  elif command -v systemctl >/dev/null 2>&1; then
+  elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-system-running >/dev/null 2>&1; then
     unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     mkdir -p "$unit_dir"
     cat > "$unit_dir/drivebay.service" <<EOF
@@ -259,11 +273,23 @@ EOF
     systemctl --user enable --now drivebay.service || true
     say "Drivebay starts when you log in (systemd user service)."
   else
-    say "No systemd user session was found. Start Drivebay with: $BIN_DIR/drivebay"
+    mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+    cat > "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/drivebay.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Drivebay
+Comment=Start Drivebay when I sign in
+Exec=$BIN_DIR/drivebay
+Terminal=false
+Hidden=false
+X-GNOME-Autostart-enabled=true
+EOF
+    say "Drivebay starts when you log in (desktop autostart)."
   fi
 }
 
-if [[ "${DRIVEBAY_SKIP_SERVICE:-}" != "1" ]]; then
+# First install: start at sign-in. On update, keep the user's off / login / service choice.
+if [[ "${DRIVEBAY_SKIP_SERVICE:-}" != "1" && "$existing" -eq 0 ]]; then
   start_login
 fi
 

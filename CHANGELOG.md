@@ -2,11 +2,17 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.38.15 (not released)
+- Invited users (members): the owner invites someone by their Google or Apple email. That person signs in with that exact account, enters a separate user join password, and still has to be accepted on a trusted admin device. They cannot approve joins or invite anyone.
+- New users start with a network Shared folder (read-only) and their own private folder (read and write). Nothing else is visible until the owner grants a specific folder or drive, read-only by default, with write and remote access optional. Removing a person asks whether to keep or delete their folder.
+- Enforcement is on the machine's file server (WebDAV, explorer, copy/move) and in the cloud API, not only in the Settings UI. User devices count toward the owner's plan cap (Pro 3, Elite 15, Enterprise 25+; owner and lifetime codes stay unlimited).
+- Settings > My devices has a People section on the desktop app. The Android app (3.38.15, versionCode 33815) can approve joins and grant or revoke access from My devices.
+
 ## 3.38.14 (not released)
-- On the Windows desktop app, Settings has two sliders side by side: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. Both can be off.
-- Start when I sign in is the current per-user launcher and tray. It does not need administrator permission.
-- Start with Windows installs a Windows service (WinSW, MIT license) that starts at boot, even when no one is signed in. Windows asks for administrator permission once. The service uses the same config, keys, and data folder as the existing install, with restart-on-failure recovery. The tray and launcher attach to that server instead of starting a second copy on the same port. Mapped drive letters such as P: and Q: only appear after you sign in.
-- Uninstall removes the service if one was installed.
+- On the Windows, Mac, and Linux desktop apps, Settings has two sliders side by side: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. Both can be off. The sliders are hidden in Pinokio and in the Android app.
+- Start when I sign in does not need administrator permission. On Windows it is the current per-user launcher and tray. On a Mac it is a LaunchAgent. On Linux it is a systemd user service, or a desktop autostart entry if a user systemd session is not available.
+- Start with the computer starts at boot, even when no one is signed in, and asks for administrator permission once. On Windows it installs a Windows service (WinSW, MIT license). On a Mac it installs a LaunchDaemon that runs as your user. On Linux it installs a systemd system unit that runs as your user (pkexec, with a sudo fallback). The service uses the same config, keys, and data folder as the existing install, with restart on failure. The tray and launcher attach to that server instead of starting a second copy on the same port. Mapped drive letters and Finder or desktop mounts only appear after you sign in.
+- Uninstall removes the login entry and the boot service if one was installed.
 
 ## 3.38.1
 - The remote-access banner is titled "Unprotected port forward on — reachable from the internet, outside Tailscale," with the mode, time left, and an Off now button. The description says the open port uses plain HTTP, so traffic is not encrypted, and that opening files still takes a signed-in DriveBay account, a paired device, or an API token. Mesa and Moon cannot see your transfers or your devices.

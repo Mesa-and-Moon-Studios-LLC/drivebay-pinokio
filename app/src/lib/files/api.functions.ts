@@ -368,7 +368,7 @@ export const getStartupSettings = createServerFn({ method: "GET" })
   .handler(async () => {
     const host = await import("./host-request.server");
     host.assertPcAdmin();
-    const startup = await import("./windows-startup.server");
+    const startup = await import("./desktop-startup.server");
     return startup.readStartupStatus();
   });
 
@@ -378,7 +378,7 @@ export const setStartupMode = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const host = await import("./host-request.server");
     host.assertPcAdmin();
-    const startup = await import("./windows-startup.server");
+    const startup = await import("./desktop-startup.server");
     return startup.applyStartupMode(data.mode);
   });
 
