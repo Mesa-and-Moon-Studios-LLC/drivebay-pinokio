@@ -28,10 +28,11 @@ export async function redeemRemote({ url, code, machineId, displayName, fetchImp
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.token) return { ok: false, error: body.error || "That machine refused the code." };
-  return { ok: true, token: String(body.token), scope: body.scope === "full" ? "full" : "shares" };
+  const scope = body.scope === "full" ? "full" : body.scope === "user" ? "user" : "shares";
+  return { ok: true, token: String(body.token), scope };
 }
 
-export async function requestRemote({ url, machineId, displayName, secret, proof, signature, attestation, fetchImpl = fetch }) {
+export async function requestRemote({ url, machineId, displayName, secret, proof, signature, attestation, role, email, memberKey, memberUid, publicKey, fetchImpl = fetch }) {
   const origin = new URL(url).origin;
   // proof and signature are the join password proof and the device-key signature. They are
   // derived values, never the password or the account key.
@@ -41,6 +42,14 @@ export async function requestRemote({ url, machineId, displayName, secret, proof
     payload.signature = signature;
   }
   if (attestation) payload.attestation = attestation;
+  if (role === "user") {
+    payload.role = "user";
+    payload.userJoin = true;
+    if (email) payload.email = email;
+    if (memberKey) payload.memberKey = memberKey;
+    if (memberUid) payload.memberUid = memberUid;
+    if (publicKey) payload.publicKey = publicKey;
+  }
   const res = await fetchImpl(`${origin}/api/link/request`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -93,5 +102,6 @@ export async function pollRemote({ url, id, secret, fetchImpl = fetch }) {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.token) return { ok: false, error: body.error || "Still waiting for approval on that machine.", missing: body.missing === true };
-  return { ok: true, token: String(body.token), scope: body.scope === "full" ? "full" : "shares" };
+  const scope = body.scope === "full" ? "full" : body.scope === "user" ? "user" : "shares";
+  return { ok: true, token: String(body.token), scope };
 }

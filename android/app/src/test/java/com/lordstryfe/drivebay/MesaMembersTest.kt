@@ -47,4 +47,63 @@ class MesaMembersTest {
         assertEquals("ro", next.getJSONObject(2).getString("access"))
         assertEquals("custom", next.getJSONObject(2).getString("kind"))
     }
+
+    @Test
+    fun grantLabelsListsSharedAndPrivateFolders() {
+        val labels = MesaMembers.grantLabels(MesaMembers.defaultGrants())
+        assertTrue(labels.contains("Shared (read only)"))
+        assertTrue(labels.contains("My folder (read and write)"))
+    }
+
+    @Test
+    fun userJoinProofIsDistinctFromAdminJoinProof() {
+        val key = ByteArray(32) { 7 }
+        val admin = MesaJoin.proof(key, "host-1", "peer-1", "secret-1")
+        val user = MesaJoin.userJoinProof(key, "host-1", "peer-1", "secret-1")
+        assertTrue(admin.isNotBlank())
+        assertTrue(user.isNotBlank())
+        assertTrue(admin != user)
+    }
+
+    @Test
+    fun openInvitedMachinesDecryptsDirectoryAndHidesHiddenHosts() {
+        val ujk = ByteArray(32) { 9 }
+        val visible = org.json.JSONObject()
+            .put("machineId", "host-machine-0001")
+            .put("lastSeen", "2026-11-18T12:00:00.000Z")
+            .put("displayName", "Aaron PC")
+            .put("type", "windows")
+            .put("port", 8765)
+            .put("hidden", false)
+        val hidden = org.json.JSONObject()
+            .put("machineId", "host-hidden-0002")
+            .put("lastSeen", "2026-11-18T12:00:00.000Z")
+            .put("displayName", "Hidden")
+            .put("type", "windows")
+            .put("port", 8765)
+            .put("hidden", true)
+        val envelopes = org.json.JSONArray()
+            .put(MesaVault.encryptDirectory(ujk, visible))
+            .put(MesaVault.encryptDirectory(ujk, hidden))
+        val people = org.json.JSONObject().put(
+            "memberships",
+            org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("ownerUid", "owner-1")
+                    .put("directory", envelopes)
+                    .put(
+                        "member",
+                        org.json.JSONObject()
+                            .put("memberKey", "mbr_alex")
+                            .put("status", "active")
+                            .put("grants", MesaMembers.defaultGrants()),
+                    ),
+            ),
+        )
+        val opened = MesaMembers.openInvitedMachines(people) { if (it == "owner-1") ujk else null }
+        assertEquals(1, opened.length())
+        assertEquals("Aaron PC", opened.getJSONObject(0).getString("displayName"))
+        assertEquals("user", opened.getJSONObject(0).getString("networkRole"))
+        assertTrue(opened.getJSONObject(0).getString("grantLabels").contains("Shared"))
+    }
 }

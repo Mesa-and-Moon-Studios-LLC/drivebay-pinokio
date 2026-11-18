@@ -13,6 +13,7 @@ import {
   finishLinkedMachine,
   getLinkedStatus,
   inviteLinkedPerson,
+  joinInvitedNetwork,
   listLinkedMachines,
   removeLinkedPerson,
   revokeLinkedGrant,
@@ -53,6 +54,12 @@ type MachineRow = {
   self: boolean;
   hidden?: boolean;
   connect?: { via?: string; risk?: boolean; url?: string };
+  networkRole?: "owner" | "user";
+  ownerUid?: string;
+  memberKey?: string;
+  grantLabels?: string[];
+  grants?: PersonGrant[];
+  deviceStatus?: string;
 };
 
 type Status = {
@@ -85,7 +92,19 @@ type Status = {
       grants?: PersonGrant[];
       devices?: { machineId: string; displayName: string; status: string }[];
     }[];
-    memberships?: unknown[];
+    memberships?: {
+      ownerUid: string;
+      wraps?: unknown[];
+      directory?: unknown[];
+      member?: {
+        memberKey?: string;
+        email?: string;
+        status?: string;
+        grants?: PersonGrant[];
+        devices?: { machineId: string; displayName?: string; status?: string }[];
+      };
+    }[];
+    unlockedOwnerUids?: string[];
     deviceCount?: number;
     deviceLimit?: number;
   };
@@ -586,6 +605,108 @@ export function ThisMachineSection() {
 }
 
 
+
+type MembershipRow = NonNullable<NonNullable<Status["people"]>["memberships"]>[number];
+
+function InvitedNetworksSection({ people, signedIn, links, busy, setBusy, onDone }: {
+  people?: Status["people"];
+  signedIn: boolean;
+  links: Status["links"];
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  onDone: () => void;
+}) {
+  const [passwords, setPasswords] = useState<Record<string, string>>({});
+  const memberships = people?.memberships || [];
+  const unlocked = new Set(people?.unlockedOwnerUids || []);
+  if (!signedIn || !memberships.length) return null;
+
+  function run(work: Promise<{ ok: boolean; message?: string; pending?: boolean }>, fallback: string) {
+    setBusy(true);
+    void work
+      .then((result) => {
+        if (!result.ok) toast.error(result.message || "That did not work.");
+        else toast.success(result.message || fallback);
+      })
+      .catch(() => toast.error("That did not work."))
+      .finally(() => {
+        setBusy(false);
+        onDone();
+      });
+  }
+
+  return (
+    <Sub title="Invitations">
+      <p className="text-xs text-fg-muted">
+        These invitations are for the Google or Apple account you signed in with. Enter the user join password the
+        owner gave you, then request to join. A trusted admin device still has to approve you. After that you only see
+        the Shared folder, your private folder, and any other folders they granted.
+      </p>
+      {memberships.map((row: MembershipRow) => {
+        const ownerUid = row.ownerUid;
+        const member = row.member || {};
+        const status = member.status || "invited";
+        const hasKey = unlocked.has(ownerUid);
+        const labels = (member.grants || []).map((grant) => {
+          const kind = grant.kind || (grant.path === "shared" ? "shared" : grant.path === "private" ? "private" : "custom");
+          const name = kind === "shared" ? "Shared" : kind === "private" ? "My folder" : grant.name || grant.path;
+          return `${name} (${grant.access === "rw" ? "read and write" : "read only"})`;
+        });
+        const devicePending = (member.devices || []).some((device) => device.status === "pending") ||
+          (links || []).some((link) => link.pending && !link.paired && link.scope === "user");
+        const waiting = hasKey && (status === "active" || status === "invited") && devicePending;
+        return (
+          <div key={ownerUid} className="space-y-2 border-t border-border pt-2" data-testid="invited-network">
+            <p className="text-sm text-fg">{member.email || "Invited account"}</p>
+            <p className="text-xs text-fg-muted">
+              {status === "invited" && !hasKey
+                ? "Pending invitation. Enter the user join password to request to join."
+                : waiting
+                  ? "Waiting for owner approval."
+                  : hasKey
+                    ? "You can see the owner's machines limited to the folders below."
+                    : "Enter the user join password to request to join."}
+            </p>
+            {labels.length ? <p className="text-xs text-fg-muted">Folders: {labels.join(", ")}</p> : null}
+            {hasKey && waiting ? (
+              <p className="text-xs text-fg-muted" data-testid="waiting-for-owner">
+                Waiting for the owner to approve this device.
+              </p>
+            ) : null}
+            {!hasKey ? (
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-[12rem] flex-1">
+                  <Label htmlFor={`user-join-${ownerUid}`}>User join password</Label>
+                  <Input
+                    id={`user-join-${ownerUid}`}
+                    type="password"
+                    autoComplete="off"
+                    value={passwords[ownerUid] || ""}
+                    onChange={(event) => setPasswords((current) => ({ ...current, [ownerUid]: event.target.value }))}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy || !(passwords[ownerUid] || "").trim()}
+                  onClick={() =>
+                    run(
+                      joinInvitedNetwork({ data: { ownerUid, password: passwords[ownerUid] || "" } }),
+                      "Waiting for owner approval.",
+                    )
+                  }
+                >
+                  Request to join
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </Sub>
+  );
+}
+
 type PeopleProps = {
   people?: Status["people"];
   signedIn: boolean;
@@ -917,6 +1038,8 @@ export function MyMachinesSection() {
 
       <VaultLock vault={status?.vault} config={status?.config} signedIn={signedIn} onDone={() => void refresh()} />
 
+      <InvitedNetworksSection people={status?.people} signedIn={signedIn} links={status?.links || []} busy={busy} setBusy={setBusy} onDone={() => void refresh()} />
+
       <PeopleSection people={status?.people} signedIn={signedIn} vaultReady={vaultReady} busy={busy} setBusy={setBusy} onDone={() => void refresh()} />
 
       {pending.length ? (
@@ -932,7 +1055,7 @@ export function MyMachinesSection() {
             <div className="min-w-0 flex-1">
               <p className="text-sm text-fg">{grant.name || grant.id}</p>
               <p className="text-xs text-fg-muted">
-                {grant.scope === "full" ? "Trusted. Can browse all drives on this machine." : "Paired with a code. Shared folders only."}
+                {grant.scope === "full" ? "Trusted. Can browse all drives on this machine." : grant.scope === "user" ? "Invited user. Only the folders you granted." : "Paired with a code. Shared folders only."}
               </p>
             </div>
             <Button
@@ -953,9 +1076,9 @@ export function MyMachinesSection() {
         {listNote ? <p className="text-xs text-fg-muted">{listNote}</p> : null}
         {!signedIn ? <p className="text-xs text-fg-muted">Sign in to see the other machines on this login.</p> : null}
         {signedIn && machines.length === 0 && !listNote ? (
-          <p className="text-xs text-fg-muted">No other machines yet. Sign in on each one.</p>
+          <p className="text-xs text-fg-muted">No other machines yet. Sign in on each one, or wait for an invitation to appear above.</p>
         ) : null}
-        {signedIn && !vaultReady && machines.length > 0 ? (
+        {signedIn && !vaultReady && machines.some((row) => row.networkRole !== "user") ? (
           <p className="text-xs text-fg-muted">
             Enter your join password above first, or set one if this account does not have one yet. Own machines join
             with that password and an approval, not a 6-digit code.
@@ -964,8 +1087,10 @@ export function MyMachinesSection() {
         {machines.map((machine) => {
           const link = status?.links?.find((row) => row.machineId === machine.machineId);
           const granted = Boolean(link?.paired);
+          const asUser = machine.networkRole === "user";
+          const waiting = Boolean(link?.pending && !granted);
           return (
-          <div key={machine.machineId} className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+          <div key={machine.machineId} className="flex flex-wrap items-center gap-2 border-t border-border pt-2" data-testid={asUser ? "invited-machine" : "owner-machine"}>
             <div className="min-w-0 flex-1">
               <p className="text-sm text-fg">
                 {machine.displayName}{" "}
@@ -975,20 +1100,27 @@ export function MyMachinesSection() {
                   {machine.hidden ? " · hidden" : ""}
                   {machine.online ? " · online" : " · offline"}
                   {machine.connect?.via ? ` · ${machine.connect.via}` : ""}
+                  {asUser ? " · invited network" : ""}
                 </span>
               </p>
+              {asUser && machine.grantLabels?.length ? (
+                <p className="text-xs text-fg-muted">Folders: {machine.grantLabels.join(", ")}</p>
+              ) : null}
+              {asUser && waiting ? (
+                <p className="text-xs text-fg-muted" data-testid="waiting-for-owner">Waiting for owner approval.</p>
+              ) : null}
             </div>
             {machine.self ? null : (
               <>
                 {granted ? (
                   <Button asChild type="button" size="sm" disabled={busy}>
                     <Link to="/explorer" search={{ src: machine.machineId }}>
-                      Open drives
+                      {asUser ? "Open folders" : "Open drives"}
                     </Link>
                   </Button>
-                ) : (
-                  <Button type="button" size="sm" disabled={busy} onClick={() => void join(machine)} data-testid="own-machine-join">
-                    Join
+                ) : waiting ? null : (
+                  <Button type="button" size="sm" disabled={busy} onClick={() => void join(machine)} data-testid={asUser ? "invited-machine-join" : "own-machine-join"}>
+                    {asUser ? "Request to join" : "Join"}
                   </Button>
                 )}
                 {granted && status?.explorer?.supported ? (

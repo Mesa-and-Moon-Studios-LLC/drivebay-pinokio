@@ -10,8 +10,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { newDek, unwrapDek, unwrapWithPassphrase, wrapDek, wrapWithPassphrase } from "./linked-crypto.mjs";
-import { loadAccount, loadFirebaseConfig, writePrivate } from "./linked-store.mjs";
+import { buildEnvelope, newDek, openEnvelope, unwrapDek, unwrapWithPassphrase, wrapDek, wrapWithPassphrase } from "./linked-crypto.mjs";
+import { loadAccount, loadFirebaseConfig, loadIdentity, writePrivate } from "./linked-store.mjs";
 
 export const USER_JOIN_KIND = "user-join";
 export const SHARED_FOLDER_NAME = "Shared";
@@ -54,18 +54,20 @@ export function defaultMemberGrants() {
 export function loadMembersState(home) {
   const file = membersPath(home);
   if (!file || !fs.existsSync(file)) {
-    return { userJoinSet: false, ujkWrap: null, members: {} };
+    return { userJoinSet: false, ujkWrap: null, members: {}, inviteeUjkWraps: {} };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!parsed || typeof parsed !== "object") return { userJoinSet: false, ujkWrap: null, members: {} };
+    if (!parsed || typeof parsed !== "object") return { userJoinSet: false, ujkWrap: null, members: {}, inviteeUjkWraps: {} };
     return {
       userJoinSet: parsed.userJoinSet === true,
       ujkWrap: parsed.ujkWrap && typeof parsed.ujkWrap === "object" ? parsed.ujkWrap : null,
       members: parsed.members && typeof parsed.members === "object" ? parsed.members : {},
+      inviteeUjkWraps:
+        parsed.inviteeUjkWraps && typeof parsed.inviteeUjkWraps === "object" ? parsed.inviteeUjkWraps : {},
     };
   } catch {
-    return { userJoinSet: false, ujkWrap: null, members: {} };
+    return { userJoinSet: false, ujkWrap: null, members: {}, inviteeUjkWraps: {} };
   }
 }
 
@@ -74,6 +76,7 @@ export function saveMembersState(home, state) {
     userJoinSet: state?.userJoinSet === true,
     ujkWrap: state?.ujkWrap || null,
     members: state?.members || {},
+    inviteeUjkWraps: state?.inviteeUjkWraps || {},
   });
 }
 
@@ -430,3 +433,260 @@ async function defaultLookupMember(home, { email, memberUid, memberKey, peerId }
 }
 
 export { defaultLookupMember };
+
+const inviteeUjkCache = new Map();
+
+function inviteeCacheKey(home, ownerUid) {
+  return `${path.resolve(home)}::${ownerUid}`;
+}
+
+export function cacheInviteeUjk(home, ownerUid, ujk) {
+  if (home && ownerUid && ujk) inviteeUjkCache.set(inviteeCacheKey(home, ownerUid), ujk);
+  return ujk;
+}
+
+export function clearInviteeUjk(home, ownerUid = "") {
+  if (!home) {
+    inviteeUjkCache.clear();
+    return;
+  }
+  if (ownerUid) inviteeUjkCache.delete(inviteeCacheKey(home, ownerUid));
+  else {
+    const prefix = `${path.resolve(home)}::`;
+    for (const key of inviteeUjkCache.keys()) {
+      if (key.startsWith(prefix)) inviteeUjkCache.delete(key);
+    }
+  }
+}
+
+function inviteeWrapSecret(home) {
+  const identity = loadIdentity(home);
+  if (!identity?.privateKey) return null;
+  return crypto.createHash("sha256").update("drivebay-invitee-ujk-v1").update(String(identity.privateKey)).digest();
+}
+
+/** Persist the unlocked user join key on an invitee device without storing the password. */
+export function saveInviteeUjk(home, ownerUid, ujk) {
+  const secret = inviteeWrapSecret(home);
+  if (!home || !ownerUid || !ujk || !secret) return false;
+  const wrap = wrapDek(ujk, secret);
+  const state = loadMembersState(home);
+  state.inviteeUjkWraps = { ...(state.inviteeUjkWraps || {}), [ownerUid]: { nonce: wrap.nonce, wrappedDek: wrap.wrappedDek } };
+  saveMembersState(home, state);
+  cacheInviteeUjk(home, ownerUid, ujk);
+  return true;
+}
+
+export function loadInviteeUjk(home, ownerUid) {
+  if (!home || !ownerUid) return null;
+  const cached = inviteeUjkCache.get(inviteeCacheKey(home, ownerUid));
+  if (cached) return cached;
+  const secret = inviteeWrapSecret(home);
+  const wrap = loadMembersState(home).inviteeUjkWraps?.[ownerUid];
+  if (!secret || !wrap) return null;
+  try {
+    const ujk = unwrapDek(secret, wrap.nonce, wrap.wrappedDek || wrap.wrappedKey);
+    cacheInviteeUjk(home, ownerUid, ujk);
+    return ujk;
+  } catch {
+    return null;
+  }
+}
+
+export function unlockedInviteeOwnerUids(home) {
+  const state = loadMembersState(home);
+  return Object.keys(state.inviteeUjkWraps || {}).filter((ownerUid) => loadInviteeUjk(home, ownerUid));
+}
+
+/** Encrypt this host into the member-visible directory (UJK, not the account DEK). */
+export async function publishMemberDirectory(home, port, fetchImpl = fetch) {
+  const vault = await import("./linked-vault.mjs");
+  const cloud = await import("./linked-cloud.mjs");
+  const dek = vault.loadDek(home);
+  const opened = unlockUserJoinKeyWithDek(home, dek);
+  if (!opened.ok || !opened.ujk) return { ok: true, skipped: true, reason: "no-ujk" };
+  const record = cloud.registrationFor(home, port);
+  if (!record.ok) return record;
+  const built = buildEnvelope(opened.ujk, record.machine);
+  if (!built.ok) return built;
+  return cloudCall(home, { method: "POST", body: { action: "directory", envelopes: [built.envelope] }, fetchImpl });
+}
+
+export function openMemberDirectory(ujk, envelopes) {
+  const machines = [];
+  for (const row of Array.isArray(envelopes) ? envelopes : []) {
+    const opened = openEnvelope(ujk, row);
+    if (!opened.ok || !opened.machine || opened.machine.hidden === true) continue;
+    machines.push(opened.machine);
+  }
+  return machines;
+}
+
+export function grantSummary(grants) {
+  const list = Array.isArray(grants) && grants.length ? grants : defaultMemberGrants();
+  return list.map((row) => {
+    const kind = row.kind || (row.path === "shared" ? "shared" : row.path === "private" ? "private" : "custom");
+    const name = kind === "shared" ? SHARED_FOLDER_NAME : kind === "private" ? PRIVATE_FOLDER_LABEL : row.name || row.path || "Folder";
+    const access = row.access === "rw" ? "read and write" : "read only";
+    return `${name} (${access})`;
+  });
+}
+
+function memberDeviceStatus(member, home) {
+  const identity = loadIdentity(home);
+  const devices = Array.isArray(member?.devices) ? member.devices : [];
+  const mine = devices.find((row) => row?.machineId && identity?.machineId && row.machineId === identity.machineId);
+  return mine?.status || "";
+}
+
+export async function fetchMemberMachines(home, fetchImpl = fetch) {
+  const people = await fetchPeople(home, fetchImpl);
+  const memberships = Array.isArray(people.memberships) ? people.memberships : [];
+  const machines = [];
+  for (const row of memberships) {
+    const ownerUid = String(row.ownerUid || "");
+    const member = row.member || {};
+    const grants = Array.isArray(member.grants) && member.grants.length ? member.grants : defaultMemberGrants();
+    const ujk = loadInviteeUjk(home, ownerUid);
+    if (!ujk || member.status !== "active" || !Array.isArray(row.directory)) continue;
+    for (const machine of openMemberDirectory(ujk, row.directory)) {
+      machines.push({
+        ...machine,
+        networkRole: "user",
+        ownerUid,
+        memberKey: member.memberKey || "",
+        grants,
+        grantLabels: grantSummary(grants),
+        memberStatus: member.status,
+        deviceStatus: memberDeviceStatus(member, home),
+      });
+    }
+  }
+  return {
+    ok: people.ok !== false,
+    memberships,
+    machines,
+    error: people.error,
+    unlockedOwnerUids: unlockedInviteeOwnerUids(home),
+  };
+}
+
+function platformType() {
+  if (process.platform === "darwin") return "mac";
+  if (process.platform === "win32") return "windows";
+  return "linux";
+}
+
+/**
+ * Accept an invite for the signed-in Google or Apple account, unlock the user
+ * join key, register this device, and send join requests to the owner's machines.
+ */
+export async function joinInvitedNetwork(home, { ownerUid = "", passphrase } = {}, fetchImpl = fetch) {
+  const people = await fetchPeople(home, fetchImpl);
+  if (!people.ok && !(people.memberships || []).length) {
+    return { ok: false, error: people.error || "Could not load invitations." };
+  }
+  const memberships = Array.isArray(people.memberships) ? people.memberships : [];
+  const targets = ownerUid ? memberships.filter((row) => row.ownerUid === ownerUid) : memberships;
+  if (!targets.length) return { ok: false, error: "No invitation for this account." };
+  if (!ownerUid && targets.length > 1) {
+    return { ok: false, error: "Choose which invitation to join." };
+  }
+
+  const accepted = await acceptInvite(home, ownerUid || targets[0].ownerUid, fetchImpl);
+  if (!accepted.ok) return accepted;
+
+  const refreshed = await fetchPeople(home, fetchImpl);
+  const rows = (Array.isArray(refreshed.memberships) ? refreshed.memberships : []).filter((row) => {
+    return !ownerUid || row.ownerUid === ownerUid;
+  });
+  const work = rows.length ? rows : targets;
+
+  const identity = loadIdentity(home);
+  if (!identity?.machineId || !identity.privateKey) {
+    return { ok: false, error: "This machine has not registered a device key yet." };
+  }
+  const account = loadAccount(home);
+  const connect = await import("./linked-connect.mjs");
+  const machinesMod = await import("./linked-machines.mjs");
+  const { userJoinProof, signUserJoin } = await import("./linked-crypto.mjs");
+  const store = await import("./linked-store.mjs");
+  const asked = [];
+
+  for (const row of work) {
+    const wraps = Array.isArray(row.wraps) ? row.wraps : [];
+    if (!wraps.length) {
+      return { ok: false, error: "The owner has not set a user join password yet." };
+    }
+    const unlocked = unlockUserJoinKey(wraps, passphrase);
+    if (!unlocked.ok) return unlocked;
+    saveInviteeUjk(home, row.ownerUid, unlocked.ujk);
+
+    const registered = await registerMemberDevice(
+      home,
+      {
+        ownerUid: row.ownerUid,
+        memberKey: row.member?.memberKey,
+        machineId: identity.machineId,
+        displayName: identity.displayName || "Drivebay",
+        publicKey: identity.publicKey || "",
+        type: platformType(),
+      },
+      fetchImpl,
+    );
+    if (!registered.ok) return registered;
+
+    const opened = openMemberDirectory(unlocked.ujk, row.directory || []);
+    for (const machine of opened) {
+      if (!machine.machineId || machine.machineId === identity.machineId) continue;
+      const candidates = machinesMod.connectionCandidates
+        ? machinesMod.connectionCandidates(machine)
+        : [machinesMod.connectionUrl(machine)].filter((item) => item?.url);
+      for (const target of candidates) {
+        if (!target?.url || target.risk) continue;
+        const secret = machinesMod.randomToken();
+        const parts = { hostId: machine.machineId, peerId: identity.machineId, secret };
+        const req = await connect.requestRemote({
+          url: target.url,
+          machineId: identity.machineId,
+          displayName: identity.displayName || "Drivebay",
+          secret,
+          proof: userJoinProof(unlocked.ujk, parts),
+          signature: signUserJoin(identity.privateKey, parts),
+          role: "user",
+          email: account?.email || row.member?.email || "",
+          memberKey: row.member?.memberKey || "",
+          memberUid: account?.uid || "",
+          publicKey: identity.publicKey || "",
+          fetchImpl,
+        });
+        if (!req.ok) continue;
+        const records = store.loadLinkedTokens(home);
+        records[machine.machineId] = {
+          ...(records[machine.machineId] || {}),
+          pendingId: req.id,
+          pendingSecret: secret,
+          url: target.url,
+          pendingAt: Date.now(),
+          role: "user",
+          ownerUid: row.ownerUid,
+          memberKey: row.member?.memberKey || "",
+          scope: "user",
+        };
+        store.saveLinkedTokens(home, records);
+        asked.push(machine.displayName || "that machine");
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    pending: true,
+    asked: asked.length,
+    names: asked,
+    message: asked.length
+      ? `Waiting for the owner to approve this join${asked.length === 1 ? ` on ${asked[0]}` : " on their machines"}.`
+      : "The user password is saved. Waiting for the owner's machines to appear, and for the owner to approve this device.",
+  };
+}

@@ -2,6 +2,13 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.38.16 (not released)
+
+- Invited people can see pending invitations for the Google or Apple account they signed in with, enter the user join password, request to join, and see a waiting-for-owner-approval state. After approval, the owner's machines appear in My devices and the explorer, limited to the Shared folder, that person's private folder, and any extra grants.
+- Owner machines publish a member-visible (UJK-encrypted) directory on each heartbeat so approved users see those machines automatically.
+- The desktop app version string is 3.38.16 (it no longer reports 3.38.1). Android is 3.38.16 (versionCode 33816).
+- The live license cap is documented rather than guessed: live licenses are key- and machine-hash-based in a separate store, not Firebase-uid-linked. Owner and lifetime codes stay unlimited. User devices will count toward Pro 3 / Elite 15 / Enterprise 25+ once a uid-linked license record exists.
+
 ## 3.38.15 (not released)
 - Invited users (members): the owner invites someone by their Google or Apple email. That person signs in with that exact account, enters a separate user join password, and still has to be accepted on a trusted admin device. They cannot approve joins or invite anyone.
 - New users start with a network Shared folder (read-only) and their own private folder (read and write). Nothing else is visible until the owner grants a specific folder or drive, read-only by default, with write and remote access optional. Removing a person asks whether to keep or delete their folder.

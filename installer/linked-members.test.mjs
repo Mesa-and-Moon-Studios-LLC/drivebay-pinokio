@@ -3,25 +3,40 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { joinProof, newDek, signJoin, userJoinProof, signUserJoin } from "../app/src/lib/files/linked-crypto.mjs";
+import { buildEnvelope, joinProof, newDek, signJoin, userJoinProof, signUserJoin } from "../app/src/lib/files/linked-crypto.mjs";
+import { pollRemote, requestRemote } from "../app/src/lib/files/linked-connect.mjs";
 import { approveLocalRequest, handleLinkedHttp } from "../app/src/lib/files/linked-http.mjs";
 import { newMachineKeys, randomToken } from "../app/src/lib/files/linked-machines.mjs";
-import { saveIdentity, savePairState } from "../app/src/lib/files/linked-store.mjs";
+import { saveAccount, saveIdentity, savePairState } from "../app/src/lib/files/linked-store.mjs";
 import {
   cacheUjk,
   defaultMemberGrants,
   ensureNetworkFolders,
   foldersForUserGrant,
+  joinInvitedNetwork,
+  loadInviteeUjk,
   newUjk,
+  openMemberDirectory,
   privateFolderPath,
+  publishMemberDirectory,
+  saveInviteeUjk,
   setLocalMember,
   setUserJoinPassword,
   sharedFolderPath,
+  unlockUserJoinKey,
 } from "../app/src/lib/files/linked-members.mjs";
 
 function tmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+function writeCloudConfig(home, cloudApi = "https://example.test/drivebay/api") {
+  fs.writeFileSync(
+    path.join(home, "mesa-firebase.json"),
+    JSON.stringify({ apiKey: "test-key", projectId: "test-project", cloudApi }),
+  );
+}
+
 
 function setup() {
   const home = tmp("db-member-home-");
@@ -257,4 +272,164 @@ test("setUserJoinPassword rejects short passwords and wraps a distinct key", () 
   assert.equal(set.ok, true);
   assert.ok(set.wraps.some((row) => row.kind === "passphrase"));
   assert.ok(set.wraps.some((row) => row.kind === "dek"));
+});
+
+
+test("invitee can open a UJK-encrypted member directory and reload the key on this device", () => {
+  const home = tmp("db-member-invitee-");
+  const keys = newMachineKeys();
+  saveIdentity(home, { machineId: "user-machine-0001", displayName: "Alex", ...keys });
+  const ujk = newUjk();
+  const machine = {
+    machineId: "host-machine-0001",
+    lastSeen: new Date().toISOString(),
+    displayName: "Aaron PC",
+    type: "pc",
+    port: 8765,
+    publicKey: "pub",
+    hidden: false,
+  };
+  const sealed = buildEnvelope(ujk, machine);
+  assert.equal(sealed.ok, true);
+  const opened = openMemberDirectory(ujk, [sealed.envelope]);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].displayName, "Aaron PC");
+  const hidden = buildEnvelope(ujk, { ...machine, machineId: "host-hidden-0002", hidden: true });
+  assert.equal(openMemberDirectory(ujk, [hidden.envelope]).length, 0);
+  assert.equal(saveInviteeUjk(home, "owner-uid-1", ujk), true);
+  const loaded = loadInviteeUjk(home, "owner-uid-1");
+  assert.ok(loaded);
+  assert.equal(openMemberDirectory(loaded, [sealed.envelope])[0].displayName, "Aaron PC");
+});
+
+test("user join password wraps a key that cannot satisfy an admin join proof", () => {
+  const ctx = setup();
+  const set = setUserJoinPassword(ctx.home, "a-user-pass", ctx.dek);
+  assert.equal(set.ok, true);
+  const opened = unlockUserJoinKey(set.wraps, "a-user-pass");
+  assert.equal(opened.ok, true);
+  const parts = { hostId: "host-machine-0001", peerId: "user-phone-0002", secret: "secret-1" };
+  const adminProof = joinProof(ctx.dek, parts);
+  const userProof = userJoinProof(opened.ujk, parts);
+  assert.notEqual(userProof, adminProof);
+  assert.equal(unlockUserJoinKey(set.wraps, "wrong-password").ok, false);
+});
+
+test("host heartbeat publish posts a UJK envelope as action=directory", async () => {
+  const ctx = setup();
+  setUserJoinPassword(ctx.home, "a-user-pass", ctx.dek);
+  writeCloudConfig(ctx.home);
+  saveAccount(ctx.home, { uid: "owner-1", idToken: "token-1", email: "aaron@gmail.com" });
+  const posts = [];
+  const fetchImpl = async (url, opts = {}) => {
+    posts.push({ url, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null });
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const result = await publishMemberDirectory(ctx.home, 8765, fetchImpl);
+  assert.equal(result.ok, true);
+  const directory = posts.find((row) => row.body?.action === "directory");
+  assert.ok(directory);
+  assert.equal(directory.body.envelopes[0].envelopeVersion, 2);
+  assert.ok(directory.body.envelopes[0].ciphertext);
+});
+
+test("joinInvitedNetwork unlocks the user password, registers the device, and requests a user join", async () => {
+  const home = tmp("db-member-join-");
+  const keys = newMachineKeys();
+  saveIdentity(home, { machineId: "user-machine-0001", displayName: "Alex PC", ...keys });
+  writeCloudConfig(home);
+  saveAccount(home, { uid: "alex-uid", idToken: "token-alex", email: "alex@gmail.com" });
+  const ownerHome = tmp("db-owner-home-");
+  const ownerKeys = newMachineKeys();
+  saveIdentity(ownerHome, { machineId: "host-machine-0001", displayName: "Aaron PC", ...ownerKeys });
+  const dek = newDek();
+  const set = setUserJoinPassword(ownerHome, "a-user-pass", dek);
+  const opened = unlockUserJoinKey(set.wraps, "a-user-pass");
+  const lastSeen = new Date().toISOString();
+  const sealed = buildEnvelope(opened.ujk, {
+    machineId: "host-machine-0001",
+    lastSeen,
+    displayName: "Aaron PC",
+    type: "pc",
+    port: 8765,
+    publicKey: ownerKeys.publicKey,
+    lanAddress: "192.168.1.10",
+    hidden: false,
+  });
+  const calls = [];
+  const fetchImpl = async (url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    calls.push({ url: String(url), method: opts.method || "GET", body });
+    if (String(url).includes("members.php") && (!opts.method || opts.method === "GET")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          members: [],
+          memberships: [
+            {
+              ownerUid: "owner-1",
+              wraps: set.wraps.filter((row) => row.kind === "passphrase"),
+              directory: [sealed.envelope],
+              member: {
+                memberKey: "mbr_alex000000000000000000000000",
+                email: "alex@gmail.com",
+                status: "active",
+                grants: defaultMemberGrants(),
+                devices: [],
+              },
+            },
+          ],
+        }),
+      };
+    }
+    if (body?.action === "accept" || body?.action === "register-device") {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (String(url).includes("/api/link/request")) {
+      return { ok: true, status: 200, json: async () => ({ id: "req-1", join: true }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const result = await joinInvitedNetwork(home, { ownerUid: "owner-1", passphrase: "a-user-pass" }, fetchImpl);
+  assert.equal(result.ok, true);
+  assert.equal(result.pending, true);
+  assert.ok(result.message.toLowerCase().includes("waiting"));
+  assert.ok(calls.some((row) => row.body?.action === "accept"));
+  assert.ok(calls.some((row) => row.body?.action === "register-device"));
+  const joinReq = calls.find((row) => String(row.url).includes("/api/link/request"));
+  assert.ok(joinReq);
+  assert.equal(joinReq.body.role, "user");
+  assert.equal(joinReq.body.userJoin, true);
+  assert.equal(joinReq.body.email, "alex@gmail.com");
+  assert.ok(loadInviteeUjk(home, "owner-1"));
+});
+
+test("requestRemote includes user join fields and pollRemote returns user scope", async () => {
+  const posts = [];
+  const fetchImpl = async (url, opts = {}) => {
+    posts.push({ url: String(url), body: JSON.parse(opts.body) });
+    if (String(url).includes("/request")) return { ok: true, json: async () => ({ id: "req-9", join: true }) };
+    return { ok: true, json: async () => ({ token: "tok-user", scope: "user" }) };
+  };
+  const asked = await requestRemote({
+    url: "http://127.0.0.1:8765/dav",
+    machineId: "user-machine-0001",
+    displayName: "Alex",
+    secret: "secret-1",
+    proof: "proof",
+    signature: "sig",
+    role: "user",
+    email: "alex@gmail.com",
+    memberKey: "mbr_alex",
+    publicKey: "pub",
+    fetchImpl,
+  });
+  assert.equal(asked.ok, true);
+  assert.equal(posts[0].body.role, "user");
+  assert.equal(posts[0].body.email, "alex@gmail.com");
+  const polled = await pollRemote({ url: "http://127.0.0.1:8765/dav", id: "req-9", secret: "secret-1", fetchImpl });
+  assert.equal(polled.ok, true);
+  assert.equal(polled.scope, "user");
 });

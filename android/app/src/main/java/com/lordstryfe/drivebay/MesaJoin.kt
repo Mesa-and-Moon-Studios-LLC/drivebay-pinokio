@@ -75,6 +75,24 @@ object MesaJoin {
         return "dbp_" + bytes.joinToString("") { "%02x".format(it) }
     }
 
+    fun userJoinMessage(hostId: String, peerId: String, secret: String): ByteArray =
+        "drivebay-user-join-v1\u0000$hostId\u0000$peerId\u0000$secret".toByteArray(Charsets.UTF_8)
+
+    fun userJoinKey(ujk: ByteArray): ByteArray {
+        val gen = HKDFBytesGenerator(SHA256Digest())
+        gen.init(HKDFParameters(ujk, "drivebay-user-join".toByteArray(Charsets.UTF_8), "drivebay-user-join-v1".toByteArray(Charsets.UTF_8)))
+        return ByteArray(32).also { gen.generateBytes(it, 0, 32) }
+    }
+
+    fun userJoinProof(ujk: ByteArray, hostId: String, peerId: String, secret: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(userJoinKey(ujk), "HmacSHA256"))
+        return MesaVault.b64(mac.doFinal(userJoinMessage(hostId, peerId, secret)))
+    }
+
+    fun userJoinSignature(privateKeyB64: String, hostId: String, peerId: String, secret: String): String =
+        sign(privateKeyB64, userJoinMessage(hostId, peerId, secret))
+
     /** Try each passphrase wrap from the cloud until one opens. Null when the password is wrong. */
     fun unlockWithPassword(wraps: org.json.JSONArray, password: String): ByteArray? {
         for (i in 0 until wraps.length()) {

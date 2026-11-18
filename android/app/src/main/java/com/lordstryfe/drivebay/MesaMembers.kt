@@ -77,6 +77,111 @@ object MesaMembers {
 
     fun fetch(cloudApi: String, token: String): Result = request("GET", "$cloudApi/members.php", token, null)
 
+    fun accept(cloudApi: String, token: String, ownerUid: String): Result =
+        request("POST", "$cloudApi/members.php", token, JSONObject().put("action", "accept").put("ownerUid", ownerUid))
+
+    fun registerDevice(
+        cloudApi: String,
+        token: String,
+        ownerUid: String,
+        memberKey: String,
+        machineId: String,
+        displayName: String,
+        publicKey: String,
+        type: String = "phone",
+    ): Result = request(
+        "POST",
+        "$cloudApi/members.php",
+        token,
+        JSONObject()
+            .put("action", "register-device")
+            .put("ownerUid", ownerUid)
+            .put("memberKey", memberKey)
+            .put("machineId", machineId)
+            .put("displayName", displayName)
+            .put("publicKey", publicKey)
+            .put("type", type),
+    )
+
+    fun unlockUserJoin(wraps: JSONArray, password: String): ByteArray? {
+        for (i in 0 until wraps.length()) {
+            val wrap = wraps.optJSONObject(i) ?: continue
+            val copy = JSONObject(wrap.toString())
+            if (!copy.has("wrappedDek") && copy.has("wrappedKey")) copy.put("wrappedDek", copy.getString("wrappedKey"))
+            val opened = runCatching { MesaVault.unwrapWithPassphrase(copy, password) }.getOrNull()
+            if (opened != null && opened.size == 32) return opened
+        }
+        return null
+    }
+
+    fun grantLabels(grants: JSONArray): String {
+        val parts = mutableListOf<String>()
+        val source = if (grants.length() == 0) defaultGrants() else grants
+        for (i in 0 until source.length()) {
+            val row = source.getJSONObject(i)
+            val kind = row.optString("kind").ifBlank {
+                when (row.optString("path")) {
+                    "shared" -> "shared"
+                    "private" -> "private"
+                    else -> "custom"
+                }
+            }
+            val name = when (kind) {
+                "shared" -> "Shared"
+                "private" -> "My folder"
+                else -> row.optString("name").ifBlank { row.optString("path") }.ifBlank { "Folder" }
+            }
+            val access = if (row.optString("access") == "rw") "read and write" else "read only"
+            parts.add("$name ($access)")
+        }
+        return parts.joinToString(", ")
+    }
+
+    fun hasInvites(people: JSONObject?): Boolean {
+        val memberships = people?.optJSONArray("memberships") ?: return false
+        return memberships.length() > 0
+    }
+
+    fun openInvitedMachines(people: JSONObject?, loadUjk: (String) -> ByteArray?): JSONArray {
+        val out = JSONArray()
+        val memberships = people?.optJSONArray("memberships") ?: return out
+        for (i in 0 until memberships.length()) {
+            val row = memberships.optJSONObject(i) ?: continue
+            val ownerUid = row.optString("ownerUid")
+            val member = row.optJSONObject("member") ?: JSONObject()
+            if (member.optString("status") != "active") continue
+            val ujk = loadUjk(ownerUid) ?: continue
+            val directory = row.optJSONArray("directory") ?: JSONArray()
+            if (directory.length() == 0) continue
+            val opened = MesaVault.openMachines(ujk, directory)
+            val labels = grantLabels(member.optJSONArray("grants") ?: defaultGrants())
+            for (j in 0 until opened.length()) {
+                val machine = opened.getJSONObject(j)
+                if (machine.optBoolean("hidden")) continue
+                machine.put("networkRole", "user")
+                machine.put("ownerUid", ownerUid)
+                machine.put("memberKey", member.optString("memberKey"))
+                machine.put("grantLabels", labels)
+                out.put(machine)
+            }
+        }
+        return out
+    }
+
+    fun mergeMachines(owner: JSONArray, invited: JSONArray): JSONArray {
+        val seen = HashSet<String>()
+        val out = JSONArray()
+        for (source in arrayOf(owner, invited)) {
+            for (i in 0 until source.length()) {
+                val row = source.optJSONObject(i) ?: continue
+                val id = row.optString("machineId")
+                if (id.isBlank() || !seen.add(id)) continue
+                out.put(row)
+            }
+        }
+        return out
+    }
+
     fun invite(cloudApi: String, token: String, email: String, provider: String = ""): Result =
         request("POST", "$cloudApi/members.php", token, JSONObject().put("action", "invite").put("email", email).put("provider", provider))
 

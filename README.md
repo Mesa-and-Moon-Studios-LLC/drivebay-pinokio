@@ -328,6 +328,10 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ## Changelog
 
+### 3.38.16 (not released)
+
+Invited people can join from desktop and Android, hosts publish the member-visible machine directory on heartbeat, and the app reports version 3.38.16. The live license cap stays documented until licenses are uid-linked.
+
 ### 3.38.15 (not released)
 Invited users can join a network with their Google or Apple account, a separate user join password, and an approval on a trusted admin device. They start with a read-only Shared folder and their own private folder. The owner grants anything else, and can revoke access at any time.
 

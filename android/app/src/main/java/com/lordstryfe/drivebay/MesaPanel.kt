@@ -275,9 +275,26 @@ object MesaPanel {
                     body.addView(chip)
                     if (isSelf) continue
                     val granted = hasOpenGrant(activity, row)
+                    val asUser = row.optString("networkRole") == "user"
+                    if (asUser && row.optString("grantLabels").isNotBlank()) {
+                        body.addView(TextView(activity).apply {
+                            text = "Folders: " + row.optString("grantLabels")
+                            textSize = 12f
+                            alpha = 0.7f
+                            setPadding(0, 0, 0, 4)
+                        })
+                    }
+                    if (asUser && !granted && CredentialVault(activity).load("link-pending-" + row.optString("machineId")).orEmpty().isNotBlank()) {
+                        body.addView(TextView(activity).apply {
+                            text = "Waiting for owner approval."
+                            textSize = 12f
+                            alpha = 0.8f
+                            setPadding(0, 0, 0, 8)
+                        })
+                    }
                     if (granted) {
                         body.addView(MaterialButton(activity).apply {
-                            text = "Open drives"
+                            text = if (asUser) "Open folders" else "Open drives"
                             isAllCaps = false
                             setOnClickListener { openDrives(activity, row) }
                         })
@@ -295,6 +312,14 @@ object MesaPanel {
                                 }
                             }
                         })
+                    } else if (asUser) {
+                        if (CredentialVault(activity).load("link-pending-" + row.optString("machineId")).orEmpty().isBlank()) {
+                            body.addView(MaterialButton(activity).apply {
+                                text = "Request to join"
+                                isAllCaps = false
+                                setOnClickListener { joinUserMachine(activity, row) }
+                            })
+                        }
                     } else if (snap.locked) {
                         body.addView(MaterialButton(activity).apply {
                             text = "Join"
@@ -302,7 +327,7 @@ object MesaPanel {
                             setOnClickListener { joinMachine(activity, row, snap.wraps) }
                         })
                     }
-                    if (row.optString("tailscaleHost").isNotBlank()) {
+                    if (!asUser && row.optString("tailscaleHost").isNotBlank()) {
                         body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                             text = "Remote access"
                             isAllCaps = false
@@ -310,6 +335,7 @@ object MesaPanel {
                         })
                     }
                 }
+                renderInvites(activity, body, snap, dialog)
                 renderPeople(activity, body, snap, dialog)
             }
         }
@@ -350,14 +376,16 @@ object MesaPanel {
                         null
                     } else {
                         val dek = loadDek(activity)
-                        if (directory.locked && dek == null) {
-                            Snapshot(JSONArray(), true, directory.wraps, needsPassword = true)
+                        val people = token?.let { fresh ->
+                            val latest = freshToken(activity, config, false) ?: fresh
+                            MesaMembers.fetch(config.cloudApi, latest).body
+                        }
+                        val invited = MesaMembers.openInvitedMachines(people) { ownerUid -> loadUjk(activity, ownerUid) }
+                        if (directory.locked && dek == null && invited.length() == 0 && !MesaMembers.hasInvites(people)) {
+                            Snapshot(JSONArray(), true, directory.wraps, needsPassword = true, people = people)
                         } else {
-                            val opened = if (directory.locked && dek != null) openLocked(dek, directory.machines) else directory.machines
-                            val people = token?.let { fresh ->
-                                val latest = freshToken(activity, config, false) ?: fresh
-                                MesaMembers.fetch(config.cloudApi, latest).body
-                            }
+                            val openedOwner = if (directory.locked && dek != null) openLocked(dek, directory.machines) else if (directory.locked && dek == null) JSONArray() else directory.machines
+                            val opened = MesaMembers.mergeMachines(openedOwner, invited)
                             Snapshot(opened, directory.locked, directory.wraps, raw = directory, people = people)
                         }
                     }
@@ -413,6 +441,67 @@ object MesaPanel {
                 onChecksDone = { render() },
             ),
         )
+    }
+
+    private fun renderInvites(activity: Activity, body: LinearLayout, snap: Snapshot, dialog: android.app.AlertDialog) {
+        val people = snap.people ?: return
+        val memberships = people.optJSONArray("memberships") ?: return
+        if (memberships.length() == 0) return
+        body.addView(TextView(activity).apply {
+            text = "Invitations"
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, 16, 0, 8)
+        })
+        body.addView(TextView(activity).apply {
+            text = "These invitations are for the Google or Apple account you signed in with. Enter the user join password the owner gave you. A trusted admin device still has to approve you. After that you only see the Shared folder, your private folder, and any other folders they granted."
+            textSize = 12f
+            alpha = 0.7f
+            setPadding(0, 0, 0, 8)
+        })
+        val selfId = machineId(activity)
+        for (i in 0 until memberships.length()) {
+            val row = memberships.optJSONObject(i) ?: continue
+            val ownerUid = row.optString("ownerUid")
+            val member = row.optJSONObject("member") ?: JSONObject()
+            val status = member.optString("status").ifBlank { "invited" }
+            val hasKey = loadUjk(activity, ownerUid) != null
+            val labels = MesaMembers.grantLabels(member.optJSONArray("grants") ?: MesaMembers.defaultGrants())
+            val devices = member.optJSONArray("devices") ?: JSONArray()
+            val devicePending = (0 until devices.length()).any {
+                val device = devices.optJSONObject(it)
+                device?.optString("machineId") == selfId && device.optString("status") == "pending"
+            }
+            body.addView(TextView(activity).apply {
+                text = member.optString("email").ifBlank { "Invited account" }
+                textSize = 14f
+                setPadding(0, 12, 0, 0)
+            })
+            val state = when {
+                status == "invited" && !hasKey -> "Pending invitation. Enter the user join password to request to join."
+                hasKey && devicePending -> "Waiting for owner approval."
+                hasKey -> "You can see the owner's machines limited to the folders below."
+                else -> "Enter the user join password to request to join."
+            }
+            body.addView(TextView(activity).apply {
+                text = state
+                textSize = 12f
+                alpha = 0.8f
+            })
+            body.addView(TextView(activity).apply {
+                text = "Folders: $labels"
+                textSize = 12f
+                alpha = 0.7f
+                setPadding(0, 0, 0, 8)
+            })
+            if (!hasKey) {
+                body.addView(MaterialButton(activity).apply {
+                    text = "Request to join"
+                    isAllCaps = false
+                    setOnClickListener { askUserJoinPassword(activity, ownerUid, dialog) }
+                })
+            }
+        }
     }
 
     private fun renderPeople(activity: Activity, body: LinearLayout, snap: Snapshot, dialog: android.app.AlertDialog) {
@@ -1062,6 +1151,18 @@ object MesaPanel {
         CredentialVault(activity).save("mesa-dek", MesaVault.b64(dek))
     }
 
+    private fun loadUjk(activity: Activity, ownerUid: String): ByteArray? {
+        if (ownerUid.isBlank()) return null
+        val text = CredentialVault(activity).load("mesa-ujk-$ownerUid").orEmpty()
+        if (text.isBlank()) return null
+        return runCatching { MesaVault.fromB64(text) }.getOrNull()?.takeIf { it.size == 32 }
+    }
+
+    private fun saveUjk(activity: Activity, ownerUid: String, ujk: ByteArray) {
+        if (ownerUid.isBlank()) return
+        CredentialVault(activity).save("mesa-ujk-$ownerUid", MesaVault.b64(ujk))
+    }
+
     private fun askJoinPassword(activity: Activity, wraps: JSONArray, done: () -> Unit) {
         val input = EditText(activity).apply {
             hint = "Join password"
@@ -1159,6 +1260,183 @@ object MesaPanel {
                 toast(activity, error ?: "Denied.")
                 showMachines(activity)
             }
+        }
+    }
+
+    private fun askUserJoinPassword(activity: Activity, ownerUid: String, devicesDialog: android.app.AlertDialog) {
+        val input = EditText(activity).apply {
+            hint = "User join password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Enter the user join password")
+            .setMessage("This is the password the owner set for invited people. It is not the admin join password.")
+            .setView(input)
+            .setPositiveButton("Request to join") { _, _ ->
+                val typed = input.text?.toString().orEmpty()
+                thread(name = "mesa-user-join") { requestInvitedJoin(activity, ownerUid, typed, devicesDialog) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun requestInvitedJoin(activity: Activity, ownerUid: String, password: String, devicesDialog: android.app.AlertDialog) {
+        val config = loadConfig(activity)
+        val token = config?.let { freshToken(activity, it, false) }
+        if (config == null || token == null) {
+            activity.runOnUiThread { toast(activity, "Sign in to Mesa and Moon first.") }
+            return
+        }
+        val accepted = MesaMembers.accept(config.cloudApi, token, ownerUid)
+        if (!accepted.ok) {
+            activity.runOnUiThread { toast(activity, accepted.error ?: "That account has not been invited.") }
+            return
+        }
+        val people = MesaMembers.fetch(config.cloudApi, token).body
+        val memberships = people?.optJSONArray("memberships") ?: JSONArray()
+        var row: JSONObject? = null
+        for (i in 0 until memberships.length()) {
+            val item = memberships.optJSONObject(i) ?: continue
+            if (item.optString("ownerUid") == ownerUid) row = item
+        }
+        if (row == null) {
+            activity.runOnUiThread { toast(activity, "That invitation is no longer available.") }
+            return
+        }
+        val wraps = row.optJSONArray("wraps") ?: JSONArray()
+        if (wraps.length() == 0) {
+            activity.runOnUiThread { toast(activity, "The owner has not set a user join password yet.") }
+            return
+        }
+        val ujk = MesaMembers.unlockUserJoin(wraps, password)
+        if (ujk == null) {
+            activity.runOnUiThread { toast(activity, "That user join password did not match.") }
+            return
+        }
+        saveUjk(activity, ownerUid, ujk)
+        val member = row.optJSONObject("member") ?: JSONObject()
+        val publicKey = CredentialVault(activity).load("mesa-machine-public").orEmpty()
+        val registered = MesaMembers.registerDevice(
+            config.cloudApi,
+            token,
+            ownerUid,
+            member.optString("memberKey"),
+            machineId(activity),
+            android.os.Build.MODEL ?: "Phone",
+            publicKey,
+            "phone",
+        )
+        if (!registered.ok) {
+            activity.runOnUiThread { toast(activity, registered.error ?: "Could not register this phone.") }
+            return
+        }
+        val machines = MesaMembers.openInvitedMachines(people) { id -> if (id == ownerUid) ujk else loadUjk(activity, id) }
+        activity.runOnUiThread {
+            devicesDialog.dismiss()
+            if (machines.length() == 0) {
+                toast(activity, "The user password is saved. Waiting for the owner's machines to appear, and for the owner to approve this phone.")
+                showMachines(activity)
+            } else {
+                toast(activity, "Waiting for the owner to approve this join.")
+                for (i in 0 until machines.length()) {
+                    val machine = machines.optJSONObject(i) ?: continue
+                    if (machine.optString("machineId") == machineId(activity)) continue
+                    joinUserMachine(activity, machine)
+                    break
+                }
+                if (machines.length() > 1) {
+                    // Remaining machines are requested without an extra waiting dialog after the first.
+                    for (i in 1 until machines.length()) {
+                        val machine = machines.optJSONObject(i) ?: continue
+                        if (machine.optString("machineId") == machineId(activity)) continue
+                        thread(name = "mesa-user-join-more") { sendUserJoinRequest(activity, machine) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendUserJoinRequest(activity: Activity, machine: JSONObject): Triple<String, String, String>? {
+        val url = MesaCloud.connectionUrl(machine)
+        if (url.isEmpty()) return null
+        val origin = url.substringBefore("/dav").trimEnd('/')
+        val hostId = machine.optString("machineId")
+        val me = machineId(activity)
+        val privateKey = CredentialVault(activity).load("mesa-machine-private").orEmpty()
+        val ujk = loadUjk(activity, machine.optString("ownerUid")) ?: return null
+        if (privateKey.isBlank()) return null
+        val secret = MesaJoin.newSecret()
+        val request = runCatching {
+            JSONObject()
+                .put("machineId", me)
+                .put("displayName", android.os.Build.MODEL ?: "Phone")
+                .put("secret", secret)
+                .put("proof", MesaJoin.userJoinProof(ujk, hostId, me, secret))
+                .put("signature", MesaJoin.userJoinSignature(privateKey, hostId, me, secret))
+                .put("role", "user")
+                .put("userJoin", true)
+                .put("email", loadSession(activity)?.second ?: "")
+                .put("memberKey", machine.optString("memberKey"))
+                .put("publicKey", CredentialVault(activity).load("mesa-machine-public").orEmpty())
+        }.getOrNull() ?: return null
+        val (status, text) = postJson("$origin/api/link/request", request.toString())
+        val asked = runCatching { JSONObject(text) }.getOrNull()
+        val id = asked?.optString("id").orEmpty()
+        if (status != 200 || id.isBlank()) return null
+        CredentialVault(activity).save("link-pending-$hostId", id)
+        CredentialVault(activity).save("link-pending-secret-$hostId", secret)
+        CredentialVault(activity).save("link-url-$hostId", origin)
+        return Triple(origin, id, secret)
+    }
+
+    private fun joinUserMachine(activity: Activity, machine: JSONObject) {
+        val url = MesaCloud.connectionUrl(machine)
+        if (url.isEmpty()) {
+            toast(activity, "That machine has no Tailscale or LAN address.")
+            return
+        }
+        val ownerUid = machine.optString("ownerUid")
+        if (loadUjk(activity, ownerUid) == null) {
+            toast(activity, "Enter the user join password first.")
+            return
+        }
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val waiting = android.app.AlertDialog.Builder(activity)
+            .setTitle(machine.optString("displayName"))
+            .setMessage("Waiting for the owner to approve this phone on ${machine.optString("displayName")}. Open Drivebay Settings there, My devices, and tap Approve.")
+            .setNegativeButton(android.R.string.cancel) { _, _ -> cancelled.set(true) }
+            .setCancelable(false)
+            .show()
+        thread(name = "mesa-user-join-host") {
+            fun finish(message: String) = activity.runOnUiThread {
+                waiting.dismiss()
+                toast(activity, message)
+            }
+            val asked = sendUserJoinRequest(activity, machine)
+            if (asked == null) {
+                finish("That machine did not take the join request.")
+                return@thread
+            }
+            val (origin, id, secret) = asked
+            val deadline = System.currentTimeMillis() + 10 * 60 * 1000
+            while (!cancelled.get() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(3000)
+                val polled = postJson("$origin/api/link/poll", JSONObject().put("id", id).put("secret", secret).toString())
+                if (polled.first == 200) {
+                    val answer = runCatching { JSONObject(polled.second) }.getOrNull()
+                    val token = answer?.optString("token").orEmpty()
+                    if (token.isBlank()) continue
+                    val hostId = machine.optString("machineId")
+                    CredentialVault(activity).save("link-$hostId", token)
+                    CredentialVault(activity).save("link-scope-$hostId", answer?.optString("scope")?.ifBlank { "user" } ?: "user")
+                    CredentialVault(activity).save("link-pending-$hostId", "")
+                    finish("Approved. You can open the folders you were granted on ${machine.optString("displayName")}.")
+                    activity.runOnUiThread { showMachines(activity) }
+                    return@thread
+                }
+            }
+            if (!cancelled.get()) finish("Still waiting for the owner to approve this phone.")
+            else activity.runOnUiThread { waiting.dismiss() }
         }
     }
 

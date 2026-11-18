@@ -35,7 +35,9 @@ The owner can invite another person by their Google or Apple email (Settings, My
 
 Each network has a Shared folder that invited users see, read-only by default, and each user gets a private folder that only they and the owner can see (read and write for that user). Nothing else is visible until the owner grants a specific folder or drive. Extra grants start read-only; write and remote access are optional. When removing a person, the owner chooses whether to keep or delete that person's folder.
 
-User devices count toward the owner's plan device cap, the same cap as the owner's own machines (Pro 3, Elite 15, Enterprise 25 or more). Owner and lifetime codes stay unlimited.
+User devices are counted together with the owner's own machines when a uid-linked license record is available (Pro 3, Elite 15, Enterprise 25 or more). Owner and lifetime codes stay unlimited.
+
+The live license store cannot be applied automatically today. Licenses live in a separate database (`license.sqlite`) and are keyed by license key and machine-id activations, not by the owner's Firebase uid. Guessing a mapping from email or machine hash would risk applying the wrong plan, so the cloud API leaves the cap unlimited unless a `drivebay_licenses` row (or a future `firebase_uid` / `account_uid` column on `licenses`) is explicitly linked to that owner. Until that link exists, device-count enforcement stays in the hook and is not tied to the current key-based license file.
 
 The cloud API (`api/members.php`) stores invites, membership, user-join wraps (not the password), grants, and member devices. File access is enforced on each DriveBay machine's WebDAV and explorer routes.
 

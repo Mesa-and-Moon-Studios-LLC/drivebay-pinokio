@@ -735,7 +735,7 @@ export async function mountLinkedMachine(home, machineId, { token, machine = {},
     method: platform === "win32" ? "proxy-net" : platform === "darwin" ? "proxy-webdav" : "proxy",
     mountPoint: saved.mountPoint || "",
     via: saved.via || (machine && connectionCandidates(machine)[0]?.via) || "",
-    scope: scope === "full" || saved.scope === "full" ? "full" : scope || saved.scope || "shares",
+    scope: scope === "full" || (saved.scope === "full" && scope !== "user") ? "full" : scope || saved.scope || "shares",
     showInExplorer: saved.showInExplorer !== false,
     proxyPort: entry.port,
     localUrl: entry.localUrl,
@@ -749,7 +749,11 @@ export async function mountLinkedMachine(home, machineId, { token, machine = {},
     if (result.code === 0) {
       return {
         ok: true,
-        message: next.scope === "full" ? `Mounted ${label} in Explorer.` : `Mounted ${label} in Explorer. Only its shared folders are visible.`,
+        message: next.scope === "full"
+          ? `Mounted ${label} in Explorer.`
+          : next.scope === "user"
+            ? `Mounted ${label} in Explorer. Only the folders you were granted are visible.`
+            : `Mounted ${label} in Explorer. Only its shared folders are visible.`,
         display: label,
         letter: drive,
         localUrl: entry.localUrl,

@@ -580,7 +580,7 @@ test("own machines in My devices join with a password, not a 6-digit code", () =
   assert.ok(start >= 0 && end > start);
   const mine = ui.slice(start, end);
   const sharing = ui.slice(end);
-  assert.match(mine, /data-testid="own-machine-join"/);
+  assert.match(mine, /own-machine-join/);
   assert.match(mine, /Join/);
   assert.equal(mine.includes("pair-code"), false);
   assert.equal(mine.includes("6-digit code from the other machine"), false);

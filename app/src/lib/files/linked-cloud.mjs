@@ -216,6 +216,12 @@ export async function pushThisMachine(home, port, fetchImpl = fetch) {
     body: JSON.stringify(body.envelope || record.machine),
   });
   if (!res.ok) return { ok: false, error: "The Mesa and Moon cloud did not accept this machine." };
+  try {
+    const people = await import("./linked-members.mjs");
+    await people.publishMemberDirectory(home, port, fetchImpl);
+  } catch {
+    /* Member directory publish is best-effort and must not block the heartbeat. */
+  }
   return { ok: true, machine: record.machine };
 }
 

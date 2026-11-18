@@ -57,3 +57,8 @@ The Firebase passkey page is `firebase-hosting/public/drivebay-passkey.html`. De
 ## 6. 3.38.15 invited users
 
 Upload the updated PHP (including `api/members.php` and `lib/members.php`), then run `php migrate-33815.php` from the `drivebay` folder on the host, once, from SSH or a cron terminal (not a browser). It is safe to run more than once. The schema is also created automatically on the next request to `members.php` or `machines.php`. Existing accounts are unchanged until the owner invites someone.
+
+## 7. 3.38.16 invited-user client and directory publish
+
+No new cloud tables. Hosts already publish the member directory with `POST members.php` `action=directory`; clients now call that on heartbeat. The live license store (`licenses` in `license.sqlite`, keyed by license key and machine activations) is still not Firebase-uid-linked. Do not invent a mapping. Owner and lifetime codes stay unlimited. See `docs/linked-machines.md`.
+

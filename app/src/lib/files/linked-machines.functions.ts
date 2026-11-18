@@ -40,6 +40,7 @@ export const getLinkedStatus = createServerFn({ method: "GET" })
       memberships: Array.isArray(cloudPeople?.memberships) ? cloudPeople.memberships : [],
       deviceCount: cloudPeople?.deviceCount,
       deviceLimit: cloudPeople?.deviceLimit,
+      unlockedOwnerUids: peopleMod.unlockedInviteeOwnerUids(home),
       role: "owner" as const,
     };
     await renewPendingJoins(home).catch(() => {});
@@ -183,8 +184,13 @@ export const listLinkedMachines = createServerFn({ method: "GET" })
     const cloud = await import("./linked-cloud.mjs");
     const machines = await import("./linked-machines.mjs");
     const listed = await cloud.fetchMachines(home);
-    if (!listed.ok) return { ok: false as const, message: listed.error || "No machine list.", machines: [] as const };
-    if (listed.needsUnlock) {
+    const people = await import("./linked-members.mjs");
+    const memberList = await people.fetchMemberMachines(home).catch(() => ({ ok: false, machines: [] as const, memberships: [] as const }));
+    const memberMachines = Array.isArray(memberList.machines) ? memberList.machines : [];
+    if (!listed.ok && !memberMachines.length) {
+      return { ok: false as const, message: listed.error || "No machine list.", machines: [] as const };
+    }
+    if (listed.needsUnlock && !memberMachines.length) {
       return {
         ok: false as const,
         message: "Unlock the machine list on this device with your passphrase, passkey, or recovery key.",
@@ -193,13 +199,36 @@ export const listLinkedMachines = createServerFn({ method: "GET" })
       };
     }
     const now = Date.now();
-    const rows = (listed.machines || []).map((row: { lastSeen?: string; machineId?: string }) => ({
-      ...row,
-      online: machines.isOnline(row.lastSeen, now),
-      self: row.machineId === listed.selfId,
-      connect: machines.connectionUrl(row),
-    }));
-    return { ok: true as const, machines: rows, message: "" };
+    const selfId = listed.selfId || "";
+    const ownerRows = listed.ok && !listed.needsUnlock ? listed.machines || [] : [];
+    const seen = new Set<string>();
+    const rows = [];
+    for (const row of ownerRows as { lastSeen?: string; machineId?: string }[]) {
+      if (!row?.machineId || seen.has(row.machineId)) continue;
+      seen.add(row.machineId);
+      rows.push({
+        ...row,
+        online: machines.isOnline(row.lastSeen, now),
+        self: row.machineId === selfId,
+        connect: machines.connectionUrl(row),
+        networkRole: "owner" as const,
+      });
+    }
+    for (const row of memberMachines as { lastSeen?: string; machineId?: string; grants?: unknown; grantLabels?: string[]; ownerUid?: string; memberKey?: string; deviceStatus?: string }[]) {
+      if (!row?.machineId || seen.has(row.machineId)) continue;
+      seen.add(row.machineId);
+      rows.push({
+        ...row,
+        online: machines.isOnline(row.lastSeen, now),
+        self: row.machineId === selfId,
+        connect: machines.connectionUrl(row),
+        networkRole: "user" as const,
+      });
+    }
+    const message = listed.needsUnlock
+      ? "Unlock your own machine list to see machines on this login. Invited networks are listed below."
+      : "";
+    return { ok: true as const, machines: rows, message };
   });
 
 export const createLinkedCode = createServerFn({ method: "POST" })
@@ -341,6 +370,18 @@ export const removeLinkedPerson = createServerFn({ method: "POST" })
       : { ok: false as const, message: result.error || "Could not remove that person." };
   });
 
+export const joinInvitedNetwork = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ ownerUid: z.string().max(128).optional(), password: z.string().min(1).max(200) }))
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const result = await people.joinInvitedNetwork(home, { ownerUid: data.ownerUid || "", passphrase: data.password });
+    return result.ok
+      ? { ok: true as const, pending: true as const, message: result.message || "Waiting for owner approval.", asked: result.asked, names: result.names }
+      : { ok: false as const, message: result.error || "Could not join that network." };
+  });
+
 export const revokeLinkedGrant = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(z.object({ id: z.string().min(1).max(200) }))
@@ -352,7 +393,7 @@ export const revokeLinkedGrant = createServerFn({ method: "POST" })
     return result.ok ? { ok: true as const } : { ok: false as const, message: result.error || "Could not remove that device." };
   });
 
-async function mountSaved(home: string, machineId: string, token: string, machine: Record<string, unknown>, letter: string, scope: "full" | "shares" = "shares") {
+async function mountSaved(home: string, machineId: string, token: string, machine: Record<string, unknown>, letter: string, scope: "full" | "shares" | "user" = "shares") {
   const explorer = await import("./linked-explorer.mjs");
   const store = await import("./linked-store.mjs");
   const safeLetter = explorer.resolvedLetter(store.loadLinkedTokens(home), machineId, letter);
@@ -383,9 +424,22 @@ export const connectLinkedMachine = createServerFn({ method: "POST" })
     const store = await import("./linked-store.mjs");
     const connect = await import("./linked-connect.mjs");
     const listed = await cloud.fetchMachines(home);
-    if (!listed.ok) return { ok: false as const, message: listed.error || "No machine list." };
-    const machine = (listed.machines || []).find((row: { machineId?: string }) => row.machineId === data.machineId);
-    if (!machine) return { ok: false as const, message: "That machine is not on this login." };
+    const people = await import("./linked-members.mjs");
+    const memberList = await people.fetchMemberMachines(home).catch(() => ({ machines: [] as { machineId?: string }[] }));
+    let machine = (listed.machines || []).find((row: { machineId?: string }) => row.machineId === data.machineId);
+    let asUser = false;
+    if (!machine) {
+      machine = (memberList.machines || []).find((row: { machineId?: string }) => row.machineId === data.machineId);
+      asUser = Boolean(machine);
+    } else if ((machine as { networkRole?: string }).networkRole === "user") {
+      asUser = true;
+    }
+    if (machine && (memberList.machines || []).some((row: { machineId?: string }) => row.machineId === data.machineId)) {
+      asUser = true;
+      const memberRow = (memberList.machines || []).find((row: { machineId?: string }) => row.machineId === data.machineId);
+      if (memberRow) machine = { ...machine, ...memberRow };
+    }
+    if (!machine) return { ok: false as const, message: listed.ok ? "That machine is not on this login." : listed.error || "No machine list." };
     if (machine.machineId === listed.selfId) return { ok: false as const, message: "This is the machine you are using." };
     const target = machines.connectionUrl(machine);
     if (!target.url) return { ok: false as const, message: "That machine has no Tailscale or LAN address." };
@@ -417,23 +471,45 @@ export const connectLinkedMachine = createServerFn({ method: "POST" })
       const secret = machines.randomToken();
       let proof = "";
       let signature = "";
-      if (data.join) {
-        // Joining needs the join password: the machine list must be unlocked on this device,
-        // which is the only way to hold the account key. Send a proof of it, never the key.
-        const vault = await import("./linked-vault.mjs");
+      if (data.join || asUser) {
         const crypto = await import("./linked-crypto.mjs");
-        const dek = vault.loadDek(home);
-        if (!dek || !self?.privateKey || !self.machineId) {
+        if (!self?.privateKey || !self.machineId) {
           return {
             ok: false as const,
             needsPassword: true as const,
-            message: "Enter your join password first. Unlock the machine list on this device in My devices, then join.",
+            message: asUser
+              ? "This machine has not registered a device key yet."
+              : "Enter your join password first. Unlock the machine list on this device in My devices, then join.",
           };
         }
         const parts = { hostId: machine.machineId, peerId: self.machineId, secret };
-        proof = crypto.joinProof(dek, parts);
-        signature = crypto.signJoin(self.privateKey, parts);
+        if (asUser) {
+          const ownerUid = String((machine as { ownerUid?: string }).ownerUid || saved?.ownerUid || "");
+          const ujk = people.loadInviteeUjk(home, ownerUid);
+          if (!ujk) {
+            return {
+              ok: false as const,
+              needsPassword: true as const,
+              message: "Enter the user join password first. Open Invitations in My devices, then join.",
+            };
+          }
+          proof = crypto.userJoinProof(ujk, parts);
+          signature = crypto.signUserJoin(self.privateKey, parts);
+        } else {
+          const vault = await import("./linked-vault.mjs");
+          const dek = vault.loadDek(home);
+          if (!dek) {
+            return {
+              ok: false as const,
+              needsPassword: true as const,
+              message: "Enter your join password first. Unlock the machine list on this device in My devices, then join.",
+            };
+          }
+          proof = crypto.joinProof(dek, parts);
+          signature = crypto.signJoin(self.privateKey, parts);
+        }
       }
+      const account = store.loadAccount(home);
       const asked = await connect.requestRemote({
         url: target.url,
         machineId: self?.machineId || "peer",
@@ -441,21 +517,49 @@ export const connectLinkedMachine = createServerFn({ method: "POST" })
         secret,
         proof,
         signature,
+        ...(asUser
+          ? {
+              role: "user",
+              email: account?.email || "",
+              memberKey: String((machine as { memberKey?: string }).memberKey || saved?.memberKey || ""),
+              memberUid: account?.uid || "",
+              publicKey: self?.publicKey || "",
+            }
+          : {}),
       });
       if (!asked.ok) return { ok: false as const, message: asked.error };
       const records = store.loadLinkedTokens(home);
-      records[data.machineId] = { ...(records[data.machineId] || {}), pendingId: asked.id, pendingSecret: secret, url: target.url, letter, pendingAt: Date.now() };
+      records[data.machineId] = {
+        ...(records[data.machineId] || {}),
+        pendingId: asked.id,
+        pendingSecret: secret,
+        url: target.url,
+        letter,
+        pendingAt: Date.now(),
+        ...(asUser
+          ? {
+              role: "user",
+              ownerUid: String((machine as { ownerUid?: string }).ownerUid || ""),
+              memberKey: String((machine as { memberKey?: string }).memberKey || ""),
+              scope: "user",
+            }
+          : {}),
+      };
       store.saveLinkedTokens(home, records);
       return {
         ok: true as const,
         pending: true as const,
-        message: data.join
-          ? `Waiting for a trusted device to approve this join on ${machine.displayName || "that machine"}.`
-          : "Waiting for approval on that machine.",
+        message: asUser
+          ? `Waiting for the owner to approve this join on ${machine.displayName || "that machine"}.`
+          : data.join
+            ? `Waiting for a trusted device to approve this join on ${machine.displayName || "that machine"}.`
+            : "Waiting for approval on that machine.",
       };
     }
     if (!token) return { ok: false as const, message: "Join this machine with your join password. The 6-digit code is only for someone else opening shared folders." };
-    return mountSaved(home, data.machineId, token, machine, letter, (saved?.token && !data.code ? saved.scope : "shares") === "full" ? "full" : "shares");
+    const savedScope = saved?.token && !data.code ? saved.scope : asUser ? "user" : "shares";
+    const mountScope = savedScope === "full" ? "full" : savedScope === "user" || asUser ? "user" : "shares";
+    return mountSaved(home, data.machineId, token, machine, letter, mountScope);
   });
 
 export const finishLinkedMachine = createServerFn({ method: "POST" })
@@ -485,10 +589,16 @@ export const finishLinkedMachine = createServerFn({ method: "POST" })
     }
     if (!polled.ok) return { ok: false as const, pending: true as const, message: polled.error };
     const listed = await cloud.fetchMachines(home);
-    const machine = (listed.machines || []).find((item: { machineId?: string }) => item.machineId === data.machineId);
+    const people = await import("./linked-members.mjs");
+    const memberList = await people.fetchMemberMachines(home).catch(() => ({ machines: [] as { machineId?: string }[] }));
+    const machine =
+      (listed.machines || []).find((item: { machineId?: string }) => item.machineId === data.machineId) ||
+      (memberList.machines || []).find((item: { machineId?: string }) => item.machineId === data.machineId);
     if (!machine) return { ok: false as const, message: "That machine is not on this login." };
     const letter = machines.pickDriveLetter(store.loadLinkedTokens(home), data.machineId, data.letter || row.letter || "P");
-    const mounted = await mountSaved(home, data.machineId, polled.token, machine, letter, polled.scope === "full" ? "full" : "shares");
+    const asUser = polled.scope === "user" || row.role === "user" || row.scope === "user";
+    const mountScope = polled.scope === "full" ? "full" : asUser ? "user" : "shares";
+    const mounted = await mountSaved(home, data.machineId, polled.token, machine, letter, mountScope);
     if (mounted.ok && polled.scope === "full") {
       void import("./linked-mesh.mjs").then((mesh) => mesh.meshTrustedPeers(home, { mount: mountSaved }).catch(() => {}));
     }
@@ -729,22 +839,51 @@ async function sendJoinRequest(home: string, machineId: string, url: string) {
   const store = await import("./linked-store.mjs");
   const machines = await import("./linked-machines.mjs");
   const connect = await import("./linked-connect.mjs");
-  const vault = await import("./linked-vault.mjs");
   const crypto = await import("./linked-crypto.mjs");
   const self = store.loadIdentity(home);
-  const dek = vault.loadDek(home);
-  if (!dek || !self?.privateKey || !self.machineId) {
+  if (!self?.privateKey || !self.machineId) {
     return { ok: false as const, error: "Enter your join password first. Unlock the machine list on this device in My devices, then join." };
   }
+  const saved = store.loadLinkedTokens(home)[machineId] || {};
+  const asUser = saved.role === "user" || saved.scope === "user";
   const secret = machines.randomToken();
   const parts = { hostId: machineId, peerId: self.machineId, secret };
+  let proof = "";
+  let signature = "";
+  if (asUser) {
+    const people = await import("./linked-members.mjs");
+    const ujk = people.loadInviteeUjk(home, String(saved.ownerUid || ""));
+    if (!ujk) {
+      return { ok: false as const, error: "Enter the user join password first. Open Invitations in My devices, then join." };
+    }
+    proof = crypto.userJoinProof(ujk, parts);
+    signature = crypto.signUserJoin(self.privateKey, parts);
+  } else {
+    const vault = await import("./linked-vault.mjs");
+    const dek = vault.loadDek(home);
+    if (!dek) {
+      return { ok: false as const, error: "Enter your join password first. Unlock the machine list on this device in My devices, then join." };
+    }
+    proof = crypto.joinProof(dek, parts);
+    signature = crypto.signJoin(self.privateKey, parts);
+  }
+  const account = store.loadAccount(home);
   const asked = await connect.requestRemote({
     url,
     machineId: self.machineId,
     displayName: self.displayName || "Drivebay",
     secret,
-    proof: crypto.joinProof(dek, parts),
-    signature: crypto.signJoin(self.privateKey, parts),
+    proof,
+    signature,
+    ...(asUser
+      ? {
+          role: "user",
+          email: account?.email || "",
+          memberKey: String(saved.memberKey || ""),
+          memberUid: account?.uid || "",
+          publicKey: self.publicKey || "",
+        }
+      : {}),
   });
   if (!asked.ok) return { ok: false as const, error: asked.error };
   const records = store.loadLinkedTokens(home);
