@@ -1201,7 +1201,7 @@ function Copy-ServerFiles([string]$Source, [string]$Root, [bool]$Prebuilt) {
       $from = Join-Path $Source $dir
       if (Test-Path -LiteralPath $from) { Copy-ItemReplace $from (Join-Path $Root $dir) }
     }
-    foreach ($file in @("launcher.mjs", "lib.mjs", "reset-password.mjs", "reset-password.ps1", "drivebay.cmd", "start-drivebay.vbs", "stop-drivebay.vbs", "VERSION.txt", "DrivebayTray.exe")) {
+    foreach ($file in @("launcher.mjs", "lib.mjs", "reset-password.mjs", "reset-password.ps1", "drivebay.cmd", "start-drivebay.vbs", "stop-drivebay.vbs", "VERSION.txt", "DrivebayTray.exe", "windows-startup.mjs")) {
       $from = Join-Path $Source $file
       if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $Root $file) -Force }
     }
@@ -1215,6 +1215,16 @@ function Copy-ServerFiles([string]$Source, [string]$Root, [bool]$Prebuilt) {
   $installer = Join-Path $Source "installer"
   foreach ($file in @("launcher.mjs", "lib.mjs", "reset-password.mjs", "drivebay.cmd", "start-drivebay.vbs", "stop-drivebay.vbs")) {
     Copy-Item -LiteralPath (Join-Path $installer $file) -Destination (Join-Path $Root $file) -Force
+  }
+  foreach ($pair in @(
+    @("app\src\lib\files\update-policy.mjs", "update-policy.mjs"),
+    @("app\src\lib\files\update-apply.mjs", "update-apply.mjs"),
+    @("app\src\lib\files\windows-startup.mjs", "windows-startup.mjs")
+  )) {
+    $from = Join-Path $Source $pair[0]
+    if (Test-Path -LiteralPath $from) {
+      Copy-Item -LiteralPath $from -Destination (Join-Path $Root $pair[1]) -Force
+    }
   }
   $resetScript = Join-Path $Source "reset-password.ps1"
   if (Test-Path -LiteralPath $resetScript) {
@@ -1244,9 +1254,12 @@ function Compile-Tray([string]$Source, [string]$Root) {
   }
   $icon = Join-Path $Root "assets\drivebay.ico"
   $out = Join-Path $Root "DrivebayTray.exe"
+  $csDir = Split-Path -Parent $cs
+  $csFiles = @(Get-ChildItem -LiteralPath $csDir -Filter "*.cs" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)Tests\.cs$' } | ForEach-Object { $_.FullName })
+  if ($csFiles.Count -eq 0) { $csFiles = @($cs) }
   Write-Host "Building the Drivebay tray icon."
   Invoke-Quiet {
-    & $csc /nologo /target:winexe /optimize+ /platform:anycpu /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /win32icon:$icon /out:$out $cs
+    & $csc /nologo /target:winexe /optimize+ /platform:anycpu /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /win32icon:$icon /out:$out $csFiles
   }
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $out)) {
     if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }

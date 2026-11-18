@@ -2,6 +2,12 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.38.14 (not released)
+- On the Windows desktop app, Settings has two sliders side by side: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. Both can be off.
+- Start when I sign in is the current per-user launcher and tray. It does not need administrator permission.
+- Start with Windows installs a Windows service (WinSW, MIT license) that starts at boot, even when no one is signed in. Windows asks for administrator permission once. The service uses the same config, keys, and data folder as the existing install, with restart-on-failure recovery. The tray and launcher attach to that server instead of starting a second copy on the same port. Mapped drive letters such as P: and Q: only appear after you sign in.
+- Uninstall removes the service if one was installed.
+
 ## 3.38.1
 - The remote-access banner is titled "Unprotected port forward on — reachable from the internet, outside Tailscale," with the mode, time left, and an Off now button. The description says the open port uses plain HTTP, so traffic is not encrypted, and that opening files still takes a signed-in DriveBay account, a paired device, or an API token. Mesa and Moon cannot see your transfers or your devices.
 - A signed-in session can read that banner status without being the PC's own browser, so a phone opening the computer in the web UI can see it. WebDAV and `/api/link` refuse public-internet requests while the toggle is off in Both mode, even if direct internet sharing is on.

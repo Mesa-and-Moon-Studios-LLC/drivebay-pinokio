@@ -410,6 +410,61 @@ function Remove-DrivebayTasks {
   }
 }
 
+
+function Test-IsAdmin {
+  try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  } catch {
+    return $false
+  }
+}
+
+function Remove-DrivebayService([string[]]$Roots) {
+  $sc = Get-Command sc.exe -ErrorAction SilentlyContinue
+  if (-not $sc) { return }
+  $query = @(Invoke-QuietText { & $sc.Source query Drivebay })
+  $blob = ($query -join " ")
+  if ($blob -match '(?i)does not exist' -or $blob -notmatch '(?i)SERVICE_NAME') { return }
+  $script = ""
+  foreach ($root in $Roots) {
+    if ([string]::IsNullOrWhiteSpace($root)) { continue }
+    $candidate = Join-Path $root "windows\set-startup.ps1"
+    if (Test-Path -LiteralPath $candidate) { $script = $candidate; break }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($script)) {
+    $ps = Get-Command powershell.exe -ErrorAction SilentlyContinue
+    if ($ps) {
+      $args = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $script, "-Mode", "off", "-Uninstall")
+      if (Test-IsAdmin) {
+        Invoke-Quiet { & $ps.Source @args }
+      } else {
+        try {
+          $proc = Start-Process -FilePath $ps.Source -Verb RunAs -Wait -PassThru -ArgumentList $args
+          if ($null -eq $proc -or $proc.ExitCode -eq 1223) {
+            Write-Host "The Drivebay Windows service could not be removed without administrator permission."
+          }
+        } catch {
+          Write-Host "The Drivebay Windows service could not be removed without administrator permission."
+        }
+      }
+      return
+    }
+  }
+  Invoke-Quiet { & $sc.Source stop Drivebay 1>$null 2>$null }
+  Start-Sleep -Milliseconds 500
+  foreach ($root in $Roots) {
+    if ([string]::IsNullOrWhiteSpace($root)) { continue }
+    $exe = Join-Path $root "windows\DrivebayService.exe"
+    if (Test-Path -LiteralPath $exe) {
+      Invoke-Quiet { & $exe stop 1>$null 2>$null }
+      Invoke-Quiet { & $exe uninstall 1>$null 2>$null }
+    }
+  }
+  Invoke-Quiet { & $sc.Source delete Drivebay 1>$null 2>$null }
+}
+
 function Remove-DrivebayRegistration {
   if ($env:DRIVEBAY_UNINSTALL_SCOPE -eq "home") { return }
   try {
@@ -541,6 +596,7 @@ function Start-DrivebayUninstall {
   foreach ($programRoot in $programRoots) { Remove-FirewallRule $programRoot }
   Remove-DrivebayShortcuts
   Remove-DrivebayTasks
+  Remove-DrivebayService @($roots)
   Remove-DrivebayRegistration
   $deleteData = Resolve-DeleteData $dataRoot
   Remove-ProgramFiles $dataRoot $deleteData

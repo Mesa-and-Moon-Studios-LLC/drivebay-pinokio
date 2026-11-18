@@ -142,7 +142,7 @@ The Android app can share folders you pick as a WebDAV drive on Tailscale or the
 
 - Browse folders, preview images and text, upload, new folder, rename, delete.
 - Click **Lock** when you walk away.
-- Open **Settings** for password, port, version, and feature requests.
+- Open **Settings** for password, port, version, and feature requests. On Windows, Settings also has sliders to start Drivebay when you sign in, or as a Windows service at boot.
 - Use **Update** in Pinokio if this repo changes.
 
 ## Safety
@@ -221,6 +221,14 @@ Pick Static to keep the same port every start, or Random to get a new port each 
 
 Save the port, then stop Drivebay and start it again. In Pinokio, stop it there and click Start. From the tray icon, restart the server. If you use Regular or Both, update the router forward to the new port.
 
+### Start Drivebay with Windows
+
+On the Windows desktop app, Settings has two sliders side by side: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it.
+
+Start when I sign in uses the current per-user launcher and tray. It starts after you sign in to Windows and does not need administrator permission.
+
+Start with Windows (service) installs a Windows service that starts at boot, even when no one is signed in. Windows will ask for administrator permission once. The service uses the same config, keys, and data folder as your existing install. Mapped drive letters such as P: and Q: only appear after you sign in. The tray still shows status after you sign in, and it does not start a second server.
+
 ### Update Drivebay and uninstall
 
 To update from this PC, use Update when the page says Update available, or run the install command again. Drivebay checks the latest GitHub release at most once every 12 hours, and Settings has Check for updates. On Windows, Update downloads the installer and runs it silently, then restarts the server. On macOS and Linux, Update downloads the tarball, replaces the program files, and restarts the service. The account, password, mode, and settings stay. A saved port outside 42000-42999 stays. A saved port in that range moves to 8765, or the next free port outside that range. Setup prints the new address and updates the firewall rule and the shortcut. It does not ask for a port, username, password, or Tailscale. The last line is Drivebay updated to 3.38.1. A version below the published minimum must update. If the check cannot reach GitHub, Drivebay keeps running.
@@ -239,7 +247,7 @@ To uninstall, paste this in PowerShell:
 irm https://raw.githubusercontent.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/main/uninstall.ps1 | iex
 ```
 
-Uninstall stops Drivebay, removes shortcuts and the startup entry, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.
+Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the Windows service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.
 
 ### Reset a forgotten password
 
@@ -319,6 +327,9 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 `.github/FUNDING.yml` lists the PayPal link under `custom` and Ko-fi as `ko_fi: mesaandmoonstudios`. `github: lordstryfe` stays commented until GitHub Sponsors is approved.
 
 ## Changelog
+
+### 3.38.14 (not released)
+- On the Windows desktop app, Settings has two sliders: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. The service starts at boot even when no one is signed in, uses your existing data folder, and the tray attaches instead of starting a second server. Mapped drive letters such as P: and Q: only appear after you sign in.
 
 ### 3.38.1
 - The remote-access banner is now titled "Unprotected port forward on — reachable from the internet, outside Tailscale," with the mode, time left, and an Off now button. The description says the open port uses plain HTTP, so traffic is not encrypted, and that opening files still takes a signed-in account, a paired device, or an API token. Mesa and Moon cannot see your transfers or your devices.

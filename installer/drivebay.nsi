@@ -779,6 +779,9 @@ Function un.DataPageLeave
 FunctionEnd
 
 Section "Uninstall"
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\windows\set-startup.ps1" -Mode off -Uninstall'
+  Pop $0
+  DetailPrint "Startup service removal $0"
   nsExec::ExecToLog '"$INSTDIR\DrivebayTray.exe" --quit'
   Pop $0
   DetailPrint "Tray quit exit $0"

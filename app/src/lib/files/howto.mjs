@@ -143,6 +143,23 @@ export const howToSections = [
     ],
   },
   {
+    title: "Start Drivebay with Windows",
+    blocks: [
+      {
+        kind: "p",
+        text: "On the Windows desktop app, Settings has two sliders side by side: Start when I sign in, and Start with Windows (service). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it.",
+      },
+      {
+        kind: "p",
+        text: "Start when I sign in uses the current per-user launcher and tray. It starts after you sign in to Windows and does not need administrator permission.",
+      },
+      {
+        kind: "p",
+        text: "Start with Windows (service) installs a Windows service that starts at boot, even when no one is signed in. Windows will ask for administrator permission once. The service uses the same config, keys, and data folder as your existing install. Mapped drive letters such as P: and Q: only appear after you sign in. The tray still shows status after you sign in, and it does not start a second server.",
+      },
+    ],
+  },
+  {
     title: "Update Drivebay and uninstall",
     blocks: [
       {
@@ -171,7 +188,7 @@ export const howToSections = [
       },
       {
         kind: "p",
-        text: "Uninstall stops Drivebay, removes shortcuts and the startup entry, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.",
+        text: "Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the Windows service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.",
       },
     ],
   },

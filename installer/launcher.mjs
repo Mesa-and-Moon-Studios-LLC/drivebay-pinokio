@@ -6,7 +6,7 @@
  * pending-account.json, this process creates that one account through the
  * sign-up API and then deletes the file. It does not disable auth.
  */
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isPortFree, readConfig, readJson, resolveListenPort, usernameToEmail } from "./lib.mjs";
 import { readInstalledVersion, writeUpdateStatus } from "./update-policy.mjs";
+import { consumeRestartFlag, decideLauncherAction, parseScQuery } from "./windows-startup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -70,6 +71,21 @@ function pidAlive(pid) {
     return false;
   }
 }
+
+function queryServiceState() {
+  if (process.platform !== "win32") return "absent";
+  try {
+    const out = execFileSync("sc.exe", ["query", "Drivebay"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5000,
+    });
+    return parseScQuery(out).state;
+  } catch (err) {
+    return parseScQuery(String(err.stdout || err.stderr || err.message || "")).state;
+  }
+}
+
 
 function readPid(home) {
   try {
@@ -337,38 +353,59 @@ async function main() {
   const port = resolveListenPort(home, config.port);
   const origin = `http://127.0.0.1:${port}`;
   const existing = readPid(home);
-  if (existing && pidAlive(existing) && existing !== process.pid) {
-    const ready = await waitForLogin(origin, home, 4_000);
-    if (ready) {
-      log(home, `Drivebay is already running. This PC opens settings at ${origin}/settings`);
-      if (config.mode === "tailscale") {
-        log(home, `Tailscale: other devices on your tailnet use http://<this-pc-tailscale-name>:${port}/`);
-      } else if (config.mode === "both") {
-        log(
-          home,
-          `Tailscale + Local: Tailscale stays open. Public access starts off until you turn it on from this PC or over Tailscale.`,
-        );
-      } else {
-        log(home, `Forward TCP port ${port} on your router if other devices cannot connect.`);
-      }
-      openBrowser(`${origin}/settings`);
-      return;
-    }
+  const pidIsOther = Boolean(existing && pidAlive(existing) && existing !== process.pid);
+  const serviceState = queryServiceState();
+  const serviceRole = process.env.DRIVEBAY_SERVICE === "1";
+  let looks = false;
+  if (!serviceRole && (pidIsOther || serviceState === "running" || serviceState === "starting")) {
+    looks = await waitForLogin(origin, home, serviceState === "starting" ? 8_000 : 4_000);
   }
-  try {
-    fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
-  } catch {
-    /* ignore */
-  }
-
   const free = await isPortFree(port);
-  if (!free) {
+  if (!serviceRole && !looks && !free) {
+    looks = await waitForLogin(origin, home, 2_000);
+  }
+  const action = decideLauncherAction({
+    serviceRole,
+    serviceState,
+    portInUse: !free || looks,
+    looksLikeDrivebay: looks,
+    pidAlive: pidIsOther,
+  });
+  if (action === "attach") {
+    log(home, `Drivebay is already running. This PC opens settings at ${origin}/settings`);
+    if (config.mode === "tailscale") {
+      log(home, `Tailscale: other devices on your tailnet use http://<this-pc-tailscale-name>:${port}/`);
+    } else if (config.mode === "both") {
+      log(
+        home,
+        `Tailscale + Local: Tailscale stays open. Public access starts off until you turn it on from this PC or over Tailscale.`,
+      );
+    } else {
+      log(home, `Forward TCP port ${port} on your router if other devices cannot connect.`);
+    }
+    openBrowser(`${origin}/settings`);
+    return;
+  }
+  if (action === "service-stopped") {
+    log(
+      home,
+      "The Drivebay Windows service is installed but stopped. Start it from Settings or the Services app. This copy will not start a second server.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (action === "port-busy") {
     alertUser(
       home,
       `Port ${port} is already in use, so Drivebay did not start. Pick a free port in the installer or in Settings.`,
     );
     process.exitCode = 1;
     return;
+  }
+  try {
+    fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
+  } catch {
+    /* ignore */
   }
 
   const serverEntry = path.join(appDir(), "server", "index.mjs");
@@ -439,6 +476,11 @@ async function main() {
     // A clean exit (0) is a deliberate stop or "restart Drivebay" from Settings. Anything else is a crash or a kill.
     const crashed = !stopping && (watchdogKill || (code != null && code !== 0) || (code == null && signal));
     if (!crashed) {
+      if (!stopping && consumeRestartFlag(home, fs)) {
+        log(home, "Restarting the Drivebay server after a request from Settings.");
+        startChild();
+        return;
+      }
       removePid();
       process.exit(code == null ? 0 : code);
       return;

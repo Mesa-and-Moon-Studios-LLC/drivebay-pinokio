@@ -26,6 +26,7 @@ import { DonateMenu } from "@/components/settings/donate-menu";
 import { SupportBanner } from "@/components/support-banner";
 import { RemoteAccessBanner } from "@/components/remote-access-banner";
 import { HowToGuide } from "@/components/settings/how-to";
+import { WindowsStartupCard } from "@/components/settings/windows-startup";
 import { UPDATE_STATUS_EVENT } from "@/components/update-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -495,6 +496,8 @@ function SettingsPage() {
 
         <SettingsGroup id="this-machine" title="This machine" hint="How this machine appears and what it exposes on this device.">
           <ThisMachineSection />
+
+          <WindowsStartupCard />
 
         <section className="space-y-3">
           <p className="font-mono text-[10px] tracking-[0.16em] text-fg-subtle uppercase">Drives</p>

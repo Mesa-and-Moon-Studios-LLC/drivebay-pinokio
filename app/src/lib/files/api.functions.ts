@@ -363,6 +363,25 @@ export const restartDrivebay = createServerFn({ method: "POST" })
     return restart.scheduleStandaloneRestart();
   });
 
+export const getStartupSettings = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async () => {
+    const host = await import("./host-request.server");
+    host.assertPcAdmin();
+    const startup = await import("./windows-startup.server");
+    return startup.readStartupStatus();
+  });
+
+export const setStartupMode = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ mode: z.enum(["off", "login", "service"]) }))
+  .handler(async ({ data }) => {
+    const host = await import("./host-request.server");
+    host.assertPcAdmin();
+    const startup = await import("./windows-startup.server");
+    return startup.applyStartupMode(data.mode);
+  });
+
 export const getApiAccess = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async () => {
