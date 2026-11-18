@@ -32,8 +32,16 @@ function drivebay_license_init($dir, $adminTokenSha256 = '') {
     $config += [
         'providers' => new stdClass(),
         'products' => [
-            'pro-1y' => ['name' => 'Pro', 'edition' => 'pro', 'seats' => 3, 'termMonths' => 0, 'updatesMonths' => 12, 'label' => ''],
-            'elite-1y' => ['name' => 'Elite', 'edition' => 'elite', 'seats' => 10, 'termMonths' => 0, 'updatesMonths' => 24, 'label' => ''],
+            'pro-month' => ['name' => 'Pro monthly', 'edition' => 'pro', 'seats' => 3, 'termMonths' => 1, 'updatesMonths' => null, 'label' => ''],
+            'pro-year' => ['name' => 'Pro yearly', 'edition' => 'pro', 'seats' => 3, 'termMonths' => 12, 'updatesMonths' => null, 'label' => ''],
+            'elite-month' => ['name' => 'Elite monthly', 'edition' => 'elite', 'seats' => 15, 'termMonths' => 1, 'updatesMonths' => null, 'label' => ''],
+            'elite-year' => ['name' => 'Elite yearly', 'edition' => 'elite', 'seats' => 15, 'termMonths' => 12, 'updatesMonths' => null, 'label' => ''],
+            'enterprise-25' => ['name' => 'Enterprise 25', 'edition' => 'enterprise', 'seats' => 25, 'termMonths' => 0, 'updatesMonths' => 12, 'label' => ''],
+            'enterprise-100' => ['name' => 'Enterprise 100', 'edition' => 'enterprise', 'seats' => 100, 'termMonths' => 0, 'updatesMonths' => 12, 'label' => ''],
+            'enterprise-250' => ['name' => 'Enterprise 250', 'edition' => 'enterprise', 'seats' => 250, 'termMonths' => 0, 'updatesMonths' => 12, 'label' => ''],
+            // Aliases so older webhook tests and docs still resolve.
+            'pro-1y' => ['name' => 'Pro yearly', 'edition' => 'pro', 'seats' => 3, 'termMonths' => 12, 'updatesMonths' => null, 'label' => ''],
+            'elite-1y' => ['name' => 'Elite yearly', 'edition' => 'elite', 'seats' => 15, 'termMonths' => 12, 'updatesMonths' => null, 'label' => ''],
         ],
         'mail' => ['enabled' => false],
         'checkout' => ['provider' => 'none', 'enabled' => false],

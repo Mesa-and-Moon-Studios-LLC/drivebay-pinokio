@@ -89,6 +89,31 @@ t_ok($a3['license']['seatsUsed'] === 2, 'freed seat can be taken by another devi
 $ctxLater = drivebay_license_ctx($dir, NOW + 130 * 86400);
 $a4 = drivebay_license_activate($ctxLater, $a1['licenseKey'], $m(4), '1.1.1.1');
 t_ok($a4['license']['seatsUsed'] <= 2, 'devices unseen for 120 days stop counting');
+
+echo "owner and lifetime codes, and the Elite device cap\n";
+[$life] = drivebay_code_create($ctx, ['edition' => 'elite', 'seats' => 10, 'termMonths' => 0, 'updatesMonths' => -1, 'note' => 'owner']);
+$stLife = drivebay_license_status($ctx, $life, '1.1.1.1');
+t_ok(!empty($stLife['unredeemed']) && !empty($stLife['devicesUnlimited']), 'unredeemed lifetime code is flagged unlimited');
+$lastLife = null;
+for ($i = 1; $i <= 16; $i++) {
+    $lastLife = drivebay_license_activate($ctx, $life, $m(200 + $i), '1.1.1.1');
+}
+t_ok(!empty($lastLife['license']['devicesUnlimited']) && $lastLife['license']['seatsUsed'] === 16, 'lifetime Elite owner code can activate more devices than its stored seat count');
+
+[$eliteYearKey] = drivebay_license_create($ctx, ['edition' => 'elite', 'seats' => 15, 'termMonths' => 12]);
+for ($i = 1; $i <= 15; $i++) {
+    drivebay_license_activate($ctx, $eliteYearKey, $m(300 + $i), '1.1.1.1');
+}
+t_throws(function () use ($ctx, $eliteYearKey, $m) { drivebay_license_activate($ctx, $eliteYearKey, $m(399), '1.1.1.1'); }, 'seats_full', 'regular Elite is capped at 15 devices, any mix');
+[$mixKey] = drivebay_license_create($ctx, ['edition' => 'pro', 'seats' => 3, 'termMonths' => 12]);
+drivebay_license_activate($ctx, $mixKey, ['id' => 'pc-aaaaaaa1', 'name' => 'Desktop', 'platform' => 'pc'], '1.1.1.1');
+drivebay_license_activate($ctx, $mixKey, ['id' => 'mac-bbbbbb2', 'name' => 'Laptop', 'platform' => 'mac'], '1.1.1.1');
+drivebay_license_activate($ctx, $mixKey, ['id' => 'phone-ccc3', 'name' => 'Pixel', 'platform' => 'phone'], '1.1.1.1');
+t_throws(function () use ($ctx, $mixKey) { drivebay_license_activate($ctx, $mixKey, ['id' => 'linux-ddd4', 'name' => 'Box', 'platform' => 'linux'], '1.1.1.1'); }, 'seats_full', 'the 3-device Pro cap counts computers and phones in one pool');
+
+[$wideKey] = drivebay_license_create($ctx, ['edition' => 'elite', 'seats' => 65535, 'termMonths' => 12]);
+$wideA = drivebay_license_activate($ctx, $wideKey, $m(401), '1.1.1.1');
+t_ok(!empty($wideA['license']['devicesUnlimited']), '65535 seats means unlimited devices');
 $ctx = drivebay_license_ctx($dir, NOW);
 
 echo "revocation and expiry online\n";
@@ -116,7 +141,7 @@ echo "status never redeems\n";
 [$fresh] = drivebay_code_create($ctx, ['edition' => 'elite', 'seats' => 4]);
 $st = drivebay_license_status($ctx, $fresh, '3.3.3.3');
 t_ok(!empty($st['unredeemed']) && $st['seats'] === 4, 'status of an unused code shows terms');
-t_ok((int) $ctx['pdo']->query("SELECT COUNT(*) FROM code_redemptions")->fetchColumn() === 3, 'status did not create a license');
+t_ok((int) $ctx['pdo']->query("SELECT COUNT(*) FROM code_redemptions")->fetchColumn() === 4, 'status did not create a license');
 
 echo "brute-force throttle\n";
 for ($i = 0; $i < 30; $i++) {
@@ -199,5 +224,12 @@ $again = drivebay_license_init($dir, 'x');
 t_ok($again['createdKey'] === false && $again['publicKey'] === $init['publicKey'], 'init does not replace an existing key');
 t_ok(strpos(file_get_contents($dir . '/config.json'), 'signing') === false, 'config does not contain the key');
 $plans = drivebay_license_plans($ctx);
-t_ok($plans['prices'] === null && $plans['checkout']['enabled'] === false, 'plans carry no prices and checkout disabled by default');
+t_ok($plans['checkout']['enabled'] === false, 'checkout stays disabled by default');
+t_ok(is_array($plans['prices']) && $plans['prices']['pro']['monthly'] == 4.99 && $plans['prices']['pro']['yearly'] == 49, 'Pro monthly and yearly prices are published');
+t_ok($plans['prices']['elite']['monthly'] == 9.99 && $plans['prices']['elite']['yearly'] == 99, 'Elite monthly and yearly prices are published');
+$byId = [];
+foreach ($plans['editions'] as $ed) { $byId[$ed['id']] = $ed; }
+t_ok($byId['pro']['seats'] === 3 && $byId['elite']['seats'] === 15 && $byId['enterprise']['seats'] === 25, 'device caps are Pro 3, Elite 15, Enterprise 25');
+t_ok(strpos(implode(' ', $byId['elite']['features']), '15 devices') !== false, 'Elite copy says 15 devices');
+t_ok(!empty($plans['hostedAddon']['fromMonthly']) && $plans['hostedAddon']['fromMonthly'] == 49, 'hosted add-on is listed as contact-us from $49 a month');
 t_finish();

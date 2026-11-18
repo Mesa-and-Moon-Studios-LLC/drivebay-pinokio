@@ -10,7 +10,7 @@
  * Usage:
  *   license-admin.mjs code  --edition pro --seats 3 [--perpetual | --months 12] [--updates-months 12 | --lifetime-updates] [--count 1] [--note "..."]
  *   license-admin.mjs promo --edition pro --seats 1 --months 12 --max 50 [--code-expires-days 30] [--note "launch"]
- *   license-admin.mjs mint  --edition elite --seats 10 --perpetual --lifetime-updates [--label "Aaron"]
+ *   license-admin.mjs mint  --edition elite --seats 65535 --perpetual --lifetime-updates [--label "Aaron"]
  *   license-admin.mjs enterprise-file --org "Acme Corp" --seats 250 (--months 12 | --perpetual --updates-months 12) --out acme.dbaylicense
  *   license-admin.mjs list [licenses|codes|orders|activations] | seats <licenseId> | release <licenseId> <machineRef>
  *   license-admin.mjs revoke <licenseId> [reason] | unrevoke <licenseId> | outbox | outbox-purge

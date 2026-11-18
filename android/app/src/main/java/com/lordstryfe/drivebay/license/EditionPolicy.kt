@@ -9,13 +9,15 @@ object EditionPolicy {
     val ORDER = listOf("free", "pro", "elite", "enterprise")
     val NAMES = mapOf("free" to "Free", "pro" to "Pro", "elite" to "Elite", "enterprise" to "Enterprise")
 
-    private data class Row(val remote: Boolean, val publicAccess: Boolean, val minutes: List<Int>, val sharedFolders: Int)
+    const val UNLIMITED_DEVICES = 65535
+
+    private data class Row(val remote: Boolean, val publicAccess: Boolean, val minutes: List<Int>, val sharedFolders: Int, val defaultSeats: Int)
 
     private val POLICY = mapOf(
-        "free" to Row(false, false, emptyList(), 3),
-        "pro" to Row(true, true, listOf(15, 60, 240), 25),
-        "elite" to Row(true, true, listOf(15, 60, 240, 1440), -1),
-        "enterprise" to Row(true, true, listOf(15, 60, 240, 1440), -1),
+        "free" to Row(false, false, emptyList(), 3, 0),
+        "pro" to Row(true, true, listOf(15, 60, 240), 25, 3),
+        "elite" to Row(true, true, listOf(15, 60, 240, 1440), -1, 15),
+        "enterprise" to Row(true, true, listOf(15, 60, 240, 1440), -1, 25),
     )
 
     private fun row(edition: String) = POLICY[edition] ?: POLICY.getValue("free")
@@ -30,6 +32,18 @@ object EditionPolicy {
     fun remoteMinutesAllowed(edition: String, minutes: Int) = minutes in row(edition).minutes
 
     fun sharedFolderLimit(edition: String) = row(edition).sharedFolders
+
+    fun defaultSeats(edition: String) = row(edition).defaultSeats
+
+    /**
+     * Owner and lifetime codes (perpetual with lifetime updates) and 65535 seats
+     * are not device-capped. Caps are a single pool of computers and phones.
+     */
+    fun isUnlimitedDevices(license: License?): Boolean {
+        if (license == null) return false
+        if (license.seats >= UNLIMITED_DEVICES) return true
+        return license.expires == null && license.updatesUntil == null
+    }
 
     fun requiredEdition(feature: String) = if (feature == "remote_24h") "elite" else "pro"
 

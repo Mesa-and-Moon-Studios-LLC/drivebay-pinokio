@@ -29,14 +29,14 @@ export const POLICY = {
     publicAccess: true,
     remoteMinutes: [15, 60, 240, 1440],
     sharedFolders: -1, // unlimited
-    defaultSeats: 10,
+    defaultSeats: 15,
   },
   enterprise: {
     remoteAccess: true,
     publicAccess: true,
     remoteMinutes: [15, 60, 240, 1440],
     sharedFolders: -1,
-    defaultSeats: 0,
+    defaultSeats: 25,
   },
 };
 
@@ -46,6 +46,24 @@ export const FEATURES = {
   remote_24h: "24-hour remote sessions",
   shared_folders: "More shared folders",
 };
+
+/** 65535 in the signed seat field means unlimited devices. */
+export const UNLIMITED_DEVICES = 65535;
+
+/**
+ * Is this license free of a device cap? Owner and lifetime codes are perpetual
+ * with lifetime updates, and 65535 seats also means unlimited. Device caps are
+ * a single pool: any mix of PCs, Macs, Linux machines and phones.
+ * @param {{ seats?: number, expires?: number | null, updatesUntil?: number | null, devicesUnlimited?: boolean } | null | undefined} license
+ */
+export function isUnlimitedDevices(license) {
+  if (!license) return false;
+  if (license.devicesUnlimited) return true;
+  if (Number(license.seats) >= UNLIMITED_DEVICES) return true;
+  const noExpiry = license.expires == null || license.expires === "";
+  const lifetimeUpdates = license.updatesUntil == null || license.updatesUntil === "";
+  return noExpiry && lifetimeUpdates;
+}
 
 /** The lowest edition that includes a feature, used for upgrade prompts. */
 export function requiredEdition(feature) {

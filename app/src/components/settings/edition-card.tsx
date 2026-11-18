@@ -114,7 +114,7 @@ export function EditionCard() {
         </p>
         {paid ? (
           <ul className="space-y-1 text-xs text-fg-muted">
-            <li>{view.seats} {view.seats === 1 ? "device" : "devices"} on this license</li>
+            <li>{view.devicesUnlimited ? "Unlimited devices on this license" : `${view.seats} ${view.seats === 1 ? "device" : "devices"} on this license`}</li>
             <li>{view.expires ? `Renews or ends ${day(view.expires)}` : "Does not expire"}</li>
             <li>{view.updatesUntil ? `Updates included until ${day(view.updatesUntil)}` : "Updates included for life"}</li>
             {view.offline ? <li>Offline license file (no check-in needed)</li> : null}
@@ -185,7 +185,7 @@ export function EditionCard() {
         </div>
       ) : null}
       <p className="text-xs text-fg-muted">
-        Activation sends the code, a random machine id and this machine's name to Mesa and Moon so seats can be counted. It never sends file names or contents.
+        Activation sends the code, a random machine id and this machine's name to Mesa and Moon so devices can be counted. It never sends file names or contents.
       </p>
     </div>
   );

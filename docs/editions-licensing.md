@@ -1,6 +1,6 @@
 # Drivebay editions and licensing
 
-Status: built on branch `feature/editions-licensing` (from `de8e8aa`). Not released. Prices and the payment provider are **proposals for Aaron**, nothing public says a price yet.
+Status: built on branch `feature/editions-licensing`. Not a store release. Prices, device caps and the personal-vs-business split were decided with Aaron on 18 Nov 2026 and are published on the unlisted upgrade page. Buy buttons stay disabled until a payment provider is chosen. The payment provider itself is still open.
 
 ## 1. Editions (proposed)
 
@@ -13,36 +13,35 @@ Free stays fully usable for linking your own machines. Paid editions add remote 
 | Remote access from a trusted device (time-limited IP forward, read-only or read-write, auto-off timer) | - | 15 min, 1 h, 4 h | 15 min, 1 h, 4 h, 24 h | 15 min to 24 h |
 | Public access over your own port forward | - | yes | yes | yes |
 | Folders shared with other people | 3 | 25 | unlimited | unlimited |
-| Devices per license | n/a | 3 | 10 | per contract |
+| Devices per license (any mix of PC, Mac, Linux and phone) | n/a | 3 | 15 | 25 to start; 100, 250, or by quote |
 | Self-hosted cloud API, offline license file | - | - | - | yes |
 | Support | community | email | priority email | agreement |
-| Updates included | all free releases | 12 months | 24 months | term / N months |
+| Updates included | all free releases | while the plan is active | while the plan is active | first year, then yearly maintenance |
 
-"Keep what you have": a one-time license never expires. After the updates window, versions released later run as Free, and the version you had keeps working fully.
+Pro and Elite are for personal or household use. Businesses need Enterprise. Device caps are a single pool: three PCs, or one PC and two phones, and so on.
+
+If an Enterprise maintenance term lapses, the installed version keeps working. New machines and later builds follow the existing gate (existing machines are never locked out).
+
+Owner and lifetime codes (perpetual, with lifetime updates) are not device-capped, so Aaron's lifetime Elite owner code stays unlimited.
 
 Not built yet: HTTPS on the remote-access port forward. You said on 16 Nov this should be a Pro feature. Today the forward is plain HTTP and the app says so. When TLS lands, add it to the Pro row and gate it with `entitlements.can("remote_access")` next to the existing check in `linked-http.mjs`.
 
-### Suggested prices (proposal, not published anywhere)
+### Prices (decided 18 Nov 2026, published on the unlisted upgrade page)
 
-Research, checked 17 Nov 2026:
+Buy buttons stay disabled until a payment provider is chosen.
 
-| Product | Price |
-|---|---|
-| Tailscale | Personal free (6 users). Standard $8 per user per month, Premium $18. |
-| Resilio Sync | Home free. Historical Home Pro $59.99 one-time, Family Pro $99.99 one-time (5 people). Business from about $35 per month. Some reports say Resilio has since folded Pro features into the free download. |
-| Nextcloud Enterprise | Standard 71.29 EUR per user per year, Premium 104.99, Ultimate 204.75, minimum 100 users. |
-| Syncthing and its clients | Free. The only paid piece is Mobius Sync on iOS, $4.99 one-time. |
-
-| Edition | Proposed price | Notes |
+| Edition | Price | Notes |
 |---|---|---|
-| Free | $0 | |
-| Pro | **$49 one-time** (alt: $4/month or $39/year) | Close to Resilio Home Pro. 3 devices, 12 months of updates. |
-| Elite | **$99 one-time** (alt: $8/month or $79/year) | Close to Resilio Family. 10 devices, 24 months of updates, 24 h sessions, unlimited shared folders. |
-| Enterprise | **$40 per machine per year, 25-machine minimum**, or $120 per machine one-time with 12 months of updates | Far below Nextcloud and Tailscale per seat, because there is no hosted service. Quote by hand. |
+| Free | $0 | Link your own machines. |
+| Pro | **$4.99 a month or $49 a year** | 3 devices, any mix. Personal or household use. |
+| Elite | **$9.99 a month or $99 a year** | 15 devices, any mix. 24 h sessions, unlimited shared folders, priority support. Personal or household use. |
+| Enterprise 25 | **$400 first year, then about $80 a year** | Up to 25 devices. All updates in year one. If maintenance lapses, the installed version keeps working. |
+| Enterprise 100 | **$1,200 first year, then about $240 a year** | Up to 100 devices. |
+| Enterprise 250 | **$2,500 first year, then about $500 a year** | Up to 250 devices. |
+| Above 250, or extra blocks of 25 | By quote; extra 25-device blocks about $300 | |
+| Hosted add-on | From **$49 a month**, plus hosting costs passed through | Dedicated Firebase project and DriveBay server. Contact us. |
 
-One-time pricing fits how the licenses work (perpetual plus an updates window, no billing system needed). Subscriptions work too: set a term in the SKU and the license expires.
-
-Launch codes: `promo` codes (below) cover friends, testers and press without a payment.
+Launch codes: `promo` codes (below) cover friends, testers and press without a payment. Owner and lifetime codes stay unlimited.
 
 ## 2. How a license works
 
@@ -92,7 +91,7 @@ license-admin.mjs code --edition elite --seats 10 --months 12
 # promo: 50 people can each redeem one Pro license free for 12 months, code valid 30 days
 license-admin.mjs promo --edition pro --seats 3 --months 12 --max 50 --code-expires-days 30 --note "launch"
 # a long key directly (no code step)
-license-admin.mjs mint --edition elite --seats 10 --perpetual --lifetime-updates --label "Aaron"
+license-admin.mjs mint --edition elite --seats 65535 --perpetual --lifetime-updates --label "Aaron"
 # Enterprise offline file
 license-admin.mjs enterprise-file --org "Acme Corp" --seats 250 --perpetual --updates-months 12 --out acme.dbaylicense
 license-admin.mjs enterprise-file --org "Acme Corp" --seats 250 --months 12 --out acme.dbaylicense   # yearly term
@@ -113,8 +112,11 @@ Enterprise renewals: a yearly term is a new file with a later expiry. A one-time
 1. Aaron creates the products at the chosen provider (see decisions). Each gets a SKU. Add the SKUs to `license/config.json` on the server:
    ```json
    "products": {
-     "pro":   {"name": "Pro",   "edition": "pro",   "seats": 3,  "termMonths": 0, "updatesMonths": 12},
-     "elite": {"name": "Elite", "edition": "elite", "seats": 10, "termMonths": 0, "updatesMonths": 24}
+     "pro-month": {"name": "Pro monthly", "edition": "pro", "seats": 3, "termMonths": 1},
+     "pro-year": {"name": "Pro yearly", "edition": "pro", "seats": 3, "termMonths": 12},
+     "elite-month": {"name": "Elite monthly", "edition": "elite", "seats": 15, "termMonths": 1},
+     "elite-year": {"name": "Elite yearly", "edition": "elite", "seats": 15, "termMonths": 12},
+     "enterprise-25": {"name": "Enterprise 25", "edition": "enterprise", "seats": 25, "termMonths": 0, "updatesMonths": 12}
    },
    "providers": {"stripe": {"webhook_secret": "whsec_…"}},
    "checkout": {"provider": "stripe", "enabled": false, "links": {"pro": "https://…", "elite": "https://…"}},
@@ -172,7 +174,7 @@ Kit in `server/enterprise/` (see its README for the short admin guide): `install
 | Suite | Command | Result |
 |---|---|---|
 | JS codec, store, gating | `node --test installer/license.test.mjs installer/license-gating.test.mjs` | pass |
-| PHP license server | `php server/cloud-api/tests/license_test.php` (80 checks) | pass |
+| PHP license server | `php server/cloud-api/tests/license_test.php` (90 checks) | pass |
 | Enterprise gate (unit and php -S) | `php server/cloud-api/tests/gate_test.php` (25 checks) | pass |
 | JS client and admin CLI against PHP over HTTP | `node --test installer/license-server.e2e.test.mjs` | pass |
 | Kotlin (codec, manager, policy) | `cd android && ./gradlew :app:testDebugUnitTest --tests 'com.lordstryfe.drivebay.license.*'` | 15 pass |
@@ -181,10 +183,11 @@ When PHP has no ext-sodium, set `SODIUM_COMPAT_AUTOLOAD` to paragonie/sodium_com
 
 ## 11. Decisions for Aaron
 
-1. Prices and one-time vs subscription (section 1).
-2. Payment provider: Stripe Payment Links (cheapest, you handle tax) or Lemon Squeezy (merchant of record, handles VAT and sales tax, higher fee). Creating either account is yours to do. Nothing was signed up for.
-3. Seat counts (Pro 3, Elite 10) and the updates window (12 and 24 months).
-4. How buyers receive the code (provider email, or a mailer you choose).
-5. Enterprise: Firebase-per-customer is acceptable for now?
-6. Back up `signing.key` offline, and move the admin token off the box.
-7. Add the privacy paragraph and check the Community License wording.
+Decided 18 Nov 2026 (section 1): Pro $4.99/month or $49/year (3 devices); Elite $9.99/month or $99/year (15 devices); Enterprise $400 then about $80/year for 25 devices, with larger tiers; device caps are a single pool; Pro and Elite are personal or household, businesses need Enterprise; hosted add-on is contact-us from $49/month plus pass-through costs. Owner and lifetime codes stay unlimited.
+
+Still open:
+
+1. Payment provider: Stripe Payment Links (cheapest, you handle tax) or Lemon Squeezy (merchant of record, handles VAT and sales tax, higher fee). Creating either account is yours to do. Nothing was signed up for.
+2. How buyers receive the code (provider email, or a mailer you choose).
+3. Back up `signing.key` offline, and move the admin token off the box.
+4. Add the privacy paragraph and check the Community License wording.

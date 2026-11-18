@@ -26,6 +26,8 @@ class DrivebayLicenseError extends Exception {
 
 const DRIVEBAY_RECEIPT_DAYS = 30;
 const DRIVEBAY_SEAT_STALE_DAYS = 120;
+/** 65535 in the signed seat field means unlimited devices (owner and lifetime codes). */
+const DRIVEBAY_SEATS_UNLIMITED = 65535;
 
 function drivebay_license_dir() {
     $env = getenv('DRIVEBAY_LICENSE_DIR');
@@ -300,10 +302,36 @@ function drivebay_license_seats_used($ctx, $licenseId) {
     return (int) $stmt->fetchColumn();
 }
 
+/**
+ * Owner and lifetime codes are not device-capped.
+ * A license is unlimited when seats is 65535, or when it is perpetual with lifetime updates
+ * (expires and updates_until both empty), which is how owner/lifetime codes are minted.
+ * Device caps are a single pool: any mix of PCs, Macs, Linux machines and phones.
+ */
+function drivebay_license_devices_unlimited($row) {
+    if ((int) ($row['seats'] ?? 0) >= DRIVEBAY_SEATS_UNLIMITED) {
+        return true;
+    }
+    $expires = $row['expires'] ?? null;
+    $updates = array_key_exists('updates_until', $row) ? $row['updates_until'] : ($row['updatesUntil'] ?? false);
+    return ($expires === null || $expires === '') && ($updates === null || $updates === '');
+}
+
+/** Unredeemed purchase/promo codes: lifetime + perpetual, or 65535 seats. */
+function drivebay_code_devices_unlimited($code) {
+    if ((int) ($code['seats'] ?? 0) >= DRIVEBAY_SEATS_UNLIMITED) {
+        return true;
+    }
+    $term = (int) ($code['term_months'] ?? 0);
+    $um = $code['updates_months'] ?? null;
+    return $term === 0 && $um !== null && $um !== '' && (int) $um < 0;
+}
+
 function drivebay_license_summary($ctx, $row) {
     $license = drivebay_license_row_to_license($row);
     $license['seatsUsed'] = drivebay_license_seats_used($ctx, $row['id']);
     $license['revoked'] = $row['revoked_at'] !== null;
+    $license['devicesUnlimited'] = drivebay_license_devices_unlimited($row);
     return $license;
 }
 
@@ -407,11 +435,13 @@ function drivebay_license_activate($ctx, $keyText, $machine, $ip = '') {
         $stmt = $pdo->prepare('SELECT machine_id, name, platform, last_seen FROM activations WHERE license_id = ? AND last_seen >= ? ORDER BY last_seen DESC');
         $stmt->execute([$row['id'], $ctx['now'] - DRIVEBAY_SEAT_STALE_DAYS * 86400]);
         $active = $stmt->fetchAll();
-        if (count($active) >= (int) $row['seats']) {
+        // Device caps are a single pool (any mix of PCs, Macs, Linux and phones). Owner and lifetime codes skip the cap.
+        if (!drivebay_license_devices_unlimited($row) && count($active) >= (int) $row['seats']) {
             $devices = array_map(function ($d) {
                 return ['name' => $d['name'], 'platform' => $d['platform'], 'lastSeen' => (int) $d['last_seen'], 'ref' => substr(hash('sha256', $d['machine_id']), 0, 8)];
             }, $active);
-            throw new DrivebayLicenseError('seats_full', 409, 'All ' . (int) $row['seats'] . ' seats on this license are in use. Deactivate one of those devices first.', ['seats' => (int) $row['seats'], 'devices' => $devices]);
+            $n = (int) $row['seats'];
+            throw new DrivebayLicenseError('seats_full', 409, 'All ' . $n . ' devices on this license are in use. Deactivate one of those devices first.', ['seats' => $n, 'devices' => $devices]);
         }
         $pdo->prepare('INSERT INTO activations (license_id, machine_id, name, platform, app_version, activated_at, last_seen) VALUES (?,?,?,?,?,?,?)')
             ->execute([$row['id'], $machineId, substr((string) ($machine['name'] ?? ''), 0, 80), substr((string) ($machine['platform'] ?? ''), 0, 24), substr((string) ($machine['appVersion'] ?? ''), 0, 24), $ctx['now'], $ctx['now']]);
@@ -443,7 +473,7 @@ function drivebay_license_status($ctx, $keyText, $ip = '') {
     $row = drivebay_license_resolve($ctx, $keyText, 'status-only-000', $ip, false);
     if (isset($row['unredeemed'])) {
         $c = $row['code'];
-        return ['unredeemed' => true, 'edition' => $c['edition'], 'seats' => (int) $c['seats'], 'termMonths' => (int) $c['term_months'], 'kind' => $c['kind']];
+        return ['unredeemed' => true, 'edition' => $c['edition'], 'seats' => (int) $c['seats'], 'termMonths' => (int) $c['term_months'], 'kind' => $c['kind'], 'devicesUnlimited' => drivebay_code_devices_unlimited($c)];
     }
     return drivebay_license_summary($ctx, $row);
 }

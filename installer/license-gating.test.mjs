@@ -8,7 +8,8 @@ import { handleLinkedHttp } from "../app/src/lib/files/linked-http.mjs";
 import { ensureIdentity } from "../app/src/lib/files/linked-cloud.mjs";
 import { writePrivate } from "../app/src/lib/files/linked-store.mjs";
 import { hashSecret, randomSalt, randomToken } from "../app/src/lib/files/linked-machines.mjs";
-import { evaluateLicense, makeEntitlements } from "../app/src/lib/license/license-store.mjs";
+import { evaluateLicense, makeEntitlements, publicLicenseView } from "../app/src/lib/license/license-store.mjs";
+import { POLICY, isUnlimitedDevices } from "../app/src/lib/license/edition-policy.mjs";
 import { requestReach, writeRemoteAccessFile, nextRemoteAccess } from "../app/src/lib/files/public-access.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -160,4 +161,19 @@ test("the other gates are wired: public access, local remote access, shared fold
   assert.match(fn, /Math\.max\(limit, already\)/, "existing shared folders are grandfathered");
   assert.match(read("app/src/start.ts"), /can\("remote_access"\)/);
   assert.match(read("app/server/middleware/linked-dav.ts"), /entitlements: \(\) =>/);
+});
+
+test("device caps are a single pool: Pro 3, Elite 15, Enterprise 25", () => {
+  assert.equal(POLICY.pro.defaultSeats, 3);
+  assert.equal(POLICY.elite.defaultSeats, 15);
+  assert.equal(POLICY.enterprise.defaultSeats, 25);
+});
+
+test("owner and lifetime licenses display as unlimited devices", () => {
+  assert.equal(isUnlimitedDevices({ seats: 10, expires: null, updatesUntil: null }), true);
+  assert.equal(isUnlimitedDevices({ seats: 65535, expires: 1, updatesUntil: 1 }), true);
+  assert.equal(isUnlimitedDevices({ seats: 15, expires: 1_800_000_000, updatesUntil: 1_800_000_000 }), false);
+  assert.equal(isUnlimitedDevices({ seats: 3, expires: null, updatesUntil: 1_800_000_000 }), false);
+  const view = publicLicenseView({ edition: "elite", name: "Elite", status: "active", seats: 10, license: { seats: 10, expires: null, updatesUntil: null, edition: "elite", label: "Aaron" } }, null);
+  assert.equal(view.devicesUnlimited, true);
 });

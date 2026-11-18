@@ -44,7 +44,7 @@ object EditionPanel {
         val license = state.license
         if (state.status == "active" && license != null) {
             if (license.label.isNotBlank()) lines.append(" · ").append(license.label)
-            lines.append("\n").append(license.seats).append(if (license.seats == 1) " device" else " devices").append(" on this license")
+            lines.append("\n").append(if (EditionPolicy.isUnlimitedDevices(license)) "Unlimited devices on this license" else (license.seats.toString() + if (license.seats == 1) " device on this license" else " devices on this license"))
             lines.append("\n").append(license.expires?.let { "Renews or ends " + date.format(Date(it * 1000)) } ?: "Does not expire")
             lines.append("\n").append(license.updatesUntil?.let { "Updates included until " + date.format(Date(it * 1000)) } ?: "Updates included for life")
             if (license.offline) lines.append("\nOffline license (no check-in needed)")
@@ -66,7 +66,7 @@ object EditionPanel {
             addView(input)
             addView(TextView(activity).apply {
                 textSize = 12f
-                text = "Activation sends the code, a random phone id and this phone's model to Mesa and Moon so seats can be counted. It never sends file names or contents."
+                text = "Activation sends the code, a random phone id and this phone's model to Mesa and Moon so devices can be counted. It never sends file names or contents."
             })
         }
         val builder = AlertDialog.Builder(activity)

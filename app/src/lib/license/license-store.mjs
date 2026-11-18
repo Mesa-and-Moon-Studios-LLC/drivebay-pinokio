@@ -13,7 +13,7 @@ import {
   verifyLicenseKey,
   verifyReceipt,
 } from "./license-codec.mjs";
-import { EDITION_NAMES, editionAllows, policyFor, remoteMinutesAllowed, sharedFolderLimit, upgradeMessage } from "./edition-policy.mjs";
+import { EDITION_NAMES, editionAllows, isUnlimitedDevices, policyFor, remoteMinutesAllowed, sharedFolderLimit, upgradeMessage } from "./edition-policy.mjs";
 import { LICENSE_API, LICENSE_PUBLIC_KEYS } from "./public-keys.mjs";
 
 export const REFRESH_EVERY_SECONDS = 7 * 86400;
@@ -190,6 +190,7 @@ export function publicLicenseView(state, record) {
     status: state.status,
     detail: state.detail,
     seats: state.seats,
+    devicesUnlimited: isUnlimitedDevices(state.license),
     expires: state.expires,
     updatesUntil: state.updatesUntil,
     offline: state.license?.offline === true,
