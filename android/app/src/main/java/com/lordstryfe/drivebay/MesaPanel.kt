@@ -126,6 +126,7 @@ object MesaPanel {
                 return@thread
             }
             val list = if (directory.locked && dek != null) openLocked(dek, directory.machines) else directory.machines
+            lastMachines = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
             MesaSponsor.attach(activity)
             val pendingAll = org.json.JSONArray()
             val pendingNotes = mutableListOf<String>()
@@ -209,6 +210,11 @@ object MesaPanel {
                 if (list.length() == 0) {
                     body.addView(TextView(activity).apply { text = "No machines on this login yet." })
                 }
+                body.addView(MaterialButton(activity).apply {
+                    text = "Browse files (this phone and joined machines)"
+                    isAllCaps = false
+                    setOnClickListener { openExplorer(activity, null) }
+                })
                 if (!directory.locked) {
                     body.addView(TextView(activity).apply {
                         text = "No join password is set yet. Set one on a computer (Settings, My machines) to join with a password and an approval."
@@ -346,7 +352,21 @@ object MesaPanel {
             toast(activity, "That machine has no Tailscale or LAN address.")
             return
         }
-        runCatching { LinkedBrowserActivity.launch(activity, machine) }
+        openExplorer(activity, machine)
+    }
+
+    /** Machines from the last directory load, so the explorer can copy between all of them. */
+    @Volatile
+    private var lastMachines: List<JSONObject> = emptyList()
+
+    /** The explorer opens on [machine], or on this phone when null, with every granted machine as a copy target. */
+    private fun openExplorer(activity: Activity, machine: JSONObject?) {
+        val me = machineId(activity)
+        val peers = (lastMachines + listOfNotNull(machine))
+            .distinctBy { it.optString("machineId") }
+            .filter { it.optString("machineId") != me &&
+                    (it.optString("machineId") == machine?.optString("machineId") || hasOpenGrant(activity, it)) && MesaCloud.connectionUrl(it).isNotEmpty() }
+        runCatching { LinkedBrowserActivity.launch(activity, machine, peers) }
             .onFailure { toast(activity, "Could not open the file browser.") }
     }
 

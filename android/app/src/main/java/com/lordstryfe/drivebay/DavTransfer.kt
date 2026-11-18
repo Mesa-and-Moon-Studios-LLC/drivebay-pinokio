@@ -67,6 +67,33 @@ object DavTransfer {
         }
     }
 
+    /** An open GET reply: read [input] for [length] bytes (or -1 when unknown), then [close]. */
+    class Reading(val input: InputStream, val length: Long, private val connection: HttpURLConnection) : java.io.Closeable {
+        override fun close() {
+            runCatching { input.close() }
+            connection.disconnect()
+        }
+    }
+
+    /** Start a GET and hand back the open stream, or a [Result] with the failure. */
+    fun openGet(url: String, basicAuth: String, range: String? = null): Pair<Reading?, Result> {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = open(url, basicAuth, "GET")
+            if (range != null) connection.setRequestProperty("Range", range)
+            val status = connection.responseCode
+            if (status != 200 && status != 206) {
+                val body = errorBody(connection)
+                connection.disconnect()
+                return null to Result(status, body)
+            }
+            Reading(connection.inputStream, connection.contentLengthLong, connection) to Result(status)
+        } catch (err: Exception) {
+            connection?.disconnect()
+            null to Result(0, err.message.orEmpty())
+        }
+    }
+
     fun upload(
         url: String,
         basicAuth: String,

@@ -24,6 +24,11 @@ object DavBrowse {
         val isDir: Boolean,
         val size: Long,
         val modifiedMs: Long?,
+        /** Drive size from RFC 4331 quota properties, or -1 when the host did not give one. */
+        val totalBytes: Long = -1,
+        val freeBytes: Long = -1,
+        /** "rw" or "ro" when the host says, otherwise empty. */
+        val access: String = "",
     )
 
     data class Crumb(val label: String, val path: String)
@@ -137,7 +142,11 @@ object DavBrowse {
      * Entries of a Depth: 1 reply for [requestPath]. The folder itself is left out.
      * [basePath] is the DAV prefix on the host ("/dav", or "" for a phone). Malformed XML gives null.
      */
-    fun parseMultistatus(xml: String, requestPath: String, basePath: String): List<Entry>? {
+    fun parseMultistatus(xml: String, requestPath: String, basePath: String): List<Entry>? =
+        parseListing(xml, requestPath, basePath)?.second
+
+    /** The folder itself (with its drive size when given) and its entries. Malformed XML gives null. */
+    fun parseListing(xml: String, requestPath: String, basePath: String): Pair<Entry?, List<Entry>>? {
         if (xml.contains("<!DOCTYPE", ignoreCase = true) || xml.contains("<!ENTITY", ignoreCase = true)) return null
         val doc = runCatching {
             val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
@@ -145,20 +154,38 @@ object DavBrowse {
         }.getOrNull() ?: return null
         val self = normalize(requestPath).trimEnd('/')
         val out = mutableListOf<Entry>()
+        var me: Entry? = null
         val responses = doc.getElementsByTagNameNS("*", "response")
         for (i in 0 until responses.length) {
             val response = responses.item(i) as? Element ?: continue
             val href = text(response, "href") ?: continue
             val path = hrefToPath(href, basePath) ?: continue
-            if (path.trimEnd('/') == self) continue
             val isDir = response.getElementsByTagNameNS("*", "collection").length > 0 || href.endsWith("/")
             val size = text(response, "getcontentlength")?.trim()?.toLongOrNull() ?: 0L
             val modified = text(response, "getlastmodified")?.let(::parseHttpDate)
+            val free = text(response, "quota-available-bytes")?.trim()?.toLongOrNull()
+            val used = text(response, "quota-used-bytes")?.trim()?.toLongOrNull()
+            val total = if (free != null && used != null) free + used else -1L
+            val access = text(response, "drivebay-access")?.trim()?.lowercase(Locale.ROOT).orEmpty().takeIf { it == "rw" || it == "ro" }.orEmpty()
             val name = nameOf(path)
+            val entry = Entry(
+                name.ifEmpty { "Storage" },
+                if (isDir) folderPath(path) else path.trimEnd('/'),
+                isDir,
+                if (isDir) 0L else size,
+                modified,
+                total,
+                if (free != null && total >= 0) free else -1L,
+                access,
+            )
+            if (path.trimEnd('/') == self) {
+                me = entry
+                continue
+            }
             if (name.isEmpty()) continue
-            out.add(Entry(name, if (isDir) folderPath(path) else path.trimEnd('/'), isDir, if (isDir) 0L else size, modified))
+            out.add(entry)
         }
-        return out
+        return me to out
     }
 
     private fun text(parent: Element, local: String): String? {
@@ -194,6 +221,57 @@ object DavBrowse {
     /** Folders first, then files, each A to Z ignoring case. */
     fun sort(entries: List<Entry>): List<Entry> =
         entries.sortedWith(compareBy<Entry>({ !it.isDir }, { it.name.lowercase(Locale.ROOT) }, { it.name }))
+
+    enum class SortKey { NAME, SIZE, MODIFIED, TYPE }
+
+    /** Folders stay first. [key] orders each group, reversed when [descending]. */
+    fun sort(entries: List<Entry>, key: SortKey, descending: Boolean): List<Entry> {
+        val natural = Comparator<String> { a, b -> naturalCompare(a, b) }
+        val within: Comparator<Entry> = when (key) {
+            SortKey.NAME -> Comparator { a, b -> natural.compare(a.name, b.name) }
+            SortKey.SIZE -> compareBy<Entry> { it.size }.thenComparing { a, b -> natural.compare(a.name, b.name) }
+            SortKey.MODIFIED -> compareBy<Entry> { it.modifiedMs ?: 0L }.thenComparing { a, b -> natural.compare(a.name, b.name) }
+            SortKey.TYPE -> compareBy<Entry> { it.name.substringAfterLast('.', "").lowercase(Locale.ROOT) }.thenComparing { a, b -> natural.compare(a.name, b.name) }
+        }
+        val ordered = if (descending) within.reversed() else within
+        return entries.sortedWith(compareBy<Entry> { !it.isDir }.then(ordered))
+    }
+
+    /** "file2" before "file10", ignoring case. */
+    fun naturalCompare(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val x = a[i]
+            val y = b[j]
+            if (x.isDigit() && y.isDigit()) {
+                var ie = i
+                while (ie < a.length && a[ie].isDigit()) ie++
+                var je = j
+                while (je < b.length && b[je].isDigit()) je++
+                val na = a.substring(i, ie).trimStart('0')
+                val nb = b.substring(j, je).trimStart('0')
+                if (na.length != nb.length) return na.length - nb.length
+                val c = na.compareTo(nb)
+                if (c != 0) return c
+                i = ie
+                j = je
+            } else {
+                val c = x.lowercaseChar().compareTo(y.lowercaseChar())
+                if (c != 0) return c
+                i++
+                j++
+            }
+        }
+        return (a.length - i) - (b.length - j)
+    }
+
+    /** "41 GB free of 128 GB" for a drive meter, or empty when the size is unknown. */
+    fun meterLabel(total: Long, free: Long): String =
+        if (total <= 0 || free < 0) "" else "${formatSize(free)} free of ${formatSize(total)}"
+
+    fun usedPercent(total: Long, free: Long): Int =
+        if (total <= 0 || free < 0) 0 else (((total - free).coerceAtLeast(0) * 100) / total).toInt().coerceIn(0, 100)
 
     // ---- Labels ----
 

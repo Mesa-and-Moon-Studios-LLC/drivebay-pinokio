@@ -31,7 +31,7 @@ class FilePhoneStore(
     }
 
     override fun stat(path: String): DavNode? = guard(null) {
-        if (path == "/") return@guard if (usable()) DavNode("/", "Phone storage", true, 0, rootDir.lastModified()) else null
+        if (path == "/") return@guard if (usable()) DavNode("/", "Phone storage", true, 0, rootDir.lastModified(), rootDir.totalSpace, rootDir.usableSpace) else null
         val file = resolve(path) ?: return@guard null
         if (!file.exists()) null else toNode(path, file)
     }
@@ -39,6 +39,81 @@ class FilePhoneStore(
     override fun read(path: String): ByteArray? = guard(null) {
         val file = resolve(path) ?: return@guard null
         if (!file.isFile) null else file.readBytes()
+    }
+
+    override val streams: Boolean get() = true
+
+    override fun openRead(path: String, start: Long, length: Long): java.io.InputStream? = guard(null) {
+        val file = resolve(path) ?: return@guard null
+        if (!file.isFile) return@guard null
+        val input = java.io.FileInputStream(file)
+        try {
+            var left = start
+            while (left > 0) {
+                val skipped = input.skip(left)
+                if (skipped <= 0) break
+                left -= skipped
+            }
+            if (left > 0) {
+                input.close()
+                return@guard null
+            }
+        } catch (e: java.io.IOException) {
+            input.close()
+            return@guard null
+        }
+        BoundedStream(input, length)
+    }
+
+    override fun putStream(path: String, input: java.io.InputStream, length: Long): Boolean = guard(false) {
+        if (path == "/") return@guard false
+        val file = resolve(path) ?: return@guard false
+        if (file.isDirectory) return@guard false
+        val parent = file.parentFile ?: return@guard false
+        if (!parent.isDirectory) return@guard false
+        val tmp = File(parent, ".${file.name}.drivebay-part")
+        try {
+            var written = 0L
+            tmp.outputStream().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (written < length) {
+                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), length - written).toInt())
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    written += n
+                }
+            }
+            if (written != length) {
+                tmp.delete(); return@guard false
+            }
+            if (file.exists() && !file.delete()) {
+                tmp.delete(); return@guard false
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.delete(); return@guard false
+            }
+            true
+        } catch (e: java.io.IOException) {
+            tmp.delete()
+            false
+        }
+    }
+
+    override fun copy(from: String, to: String, overwrite: Boolean): Boolean = guard(false) {
+        if (from == "/" || to == "/") return@guard false
+        if (to == from || to.startsWith("$from/")) return@guard false
+        val src = resolve(from) ?: return@guard false
+        val dst = resolve(to) ?: return@guard false
+        if (!src.exists()) return@guard false
+        val parent = dst.parentFile ?: return@guard false
+        if (!parent.isDirectory) return@guard false
+        if (dst.exists()) {
+            if (!overwrite || dst.isDirectory || src.isDirectory) return@guard false
+        }
+        if (src.isDirectory) src.copyRecursively(dst, overwrite = false) else {
+            src.copyTo(dst, overwrite = true)
+            true
+        }
     }
 
     override fun put(path: String, bytes: ByteArray): Boolean = guard(false) {
@@ -144,6 +219,25 @@ class FilePhoneStore(
     }
 }
 
+
+/** Reads at most [limit] bytes from [inner], and closes it with this stream. */
+class BoundedStream(private val inner: java.io.InputStream, private var left: Long) : java.io.InputStream() {
+    override fun read(): Int {
+        if (left <= 0) return -1
+        val b = inner.read()
+        if (b >= 0) left--
+        return b
+    }
+
+    override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+        if (left <= 0) return -1
+        val n = inner.read(buffer, off, minOf(len.toLong(), left).toInt())
+        if (n > 0) left -= n
+        return n
+    }
+
+    override fun close() = inner.close()
+}
 
 /** Placeholder share view when only trusted own-machine grants are active. */
 class EmptyDavStore : DavStore {

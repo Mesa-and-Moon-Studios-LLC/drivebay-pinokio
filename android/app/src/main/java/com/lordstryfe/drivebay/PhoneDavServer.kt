@@ -106,6 +106,11 @@ class PhoneDavServer(
         open.forEach { runCatching { it.close() } }
     }
 
+    private companion object {
+        /** Uploads above this size stream to storage. Smaller ones are read whole, as before. */
+        const val STREAM_FROM = 1L * 1024 * 1024
+    }
+
     private fun handle(socket: Socket) {
         socket.use { client ->
             client.soTimeout = 30_000
@@ -132,17 +137,22 @@ class PhoneDavServer(
                 if (colon <= 0) continue
                 headers[line.substring(0, colon).trim()] = line.substring(colon + 1).trim()
             }
-            val length = headers.entries.firstOrNull { it.key.equals("Content-Length", true) }?.value?.toIntOrNull() ?: 0
-            if (length < 0 || length > 64 * 1024 * 1024) return
-            val body = if (length == 0) ByteArray(0) else {
-                val buf = ByteArray(length)
+            val length = headers.entries.firstOrNull { it.key.equals("Content-Length", true) }?.value?.toLongOrNull() ?: 0L
+            val method = requestLine[0].uppercase(Locale.US)
+            // A file upload streams to storage instead of being held in memory, so it can be any size.
+            val streamUpload = method == "PUT" && length > STREAM_FROM && !requestLine[1].startsWith("/api/link/") &&
+                (storeFor?.invoke("full") ?: store).streams
+            if (length < 0 || (!streamUpload && length > 64 * 1024 * 1024)) return
+            val body = if (length == 0L || streamUpload) ByteArray(0) else {
+                val size = length.toInt()
+                val buf = ByteArray(size)
                 var off = 0
-                while (off < length) {
-                    val n = input.read(buf, off, length - off)
+                while (off < size) {
+                    val n = input.read(buf, off, size - off)
                     if (n < 0) break
                     off += n
                 }
-                if (off == length) buf else buf.copyOf(off)
+                if (off == size) buf else buf.copyOf(off)
             }
             val livePeers = peerIds?.invoke().orEmpty().filter { it.isNotBlank() }.distinct()
             val headerPeer = if (livePeers.isNotEmpty()) PhoneShareLifecycle.peerHeader(livePeers) else peerId
@@ -165,6 +175,8 @@ class PhoneDavServer(
                         headers,
                         body,
                         client.inetAddress?.hostAddress,
+                        bodyStream = if (streamUpload) input else null,
+                        bodyLength = length,
                     ),
                     store,
                     gate,
@@ -188,6 +200,20 @@ class PhoneDavServer(
             val out = client.getOutputStream()
             out.write(headerText.toByteArray(Charsets.ISO_8859_1))
             out.write(response.body)
+            val stream = response.stream
+            if (stream != null) {
+                // A large file goes out in chunks. The socket timeout covers a stalled reader.
+                try {
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = stream.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                } finally {
+                    runCatching { stream.close() }
+                }
+            }
             out.flush()
         }
     }
