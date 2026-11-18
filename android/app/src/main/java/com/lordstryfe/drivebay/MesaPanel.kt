@@ -153,7 +153,7 @@ object MesaPanel {
         val dialog = android.app.AlertDialog.Builder(activity)
             .setTitle(R.string.mesa_machines)
             .setView(android.widget.ScrollView(activity).apply { addView(body) })
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.close, null)
             .create()
         dialog.setOnDismissListener { handle.cancel() }
         dialog.show()
@@ -298,20 +298,6 @@ object MesaPanel {
                             isAllCaps = false
                             setOnClickListener { openDrives(activity, row) }
                         })
-                        body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                            text = "Forget"
-                            isAllCaps = false
-                            setOnClickListener {
-                                thread(name = "mesa-forget") {
-                                    MesaReciprocal.forgetPeer(activity, row)
-                                    activity.runOnUiThread {
-                                        toast(activity, "Forgot that device.")
-                                        dialog.dismiss()
-                                        showMachines(activity)
-                                    }
-                                }
-                            }
-                        })
                     } else if (asUser) {
                         if (CredentialVault(activity).load("link-pending-" + row.optString("machineId")).orEmpty().isBlank()) {
                             body.addView(MaterialButton(activity).apply {
@@ -327,13 +313,36 @@ object MesaPanel {
                             setOnClickListener { joinMachine(activity, row, snap.wraps) }
                         })
                     }
-                    if (!asUser && row.optString("tailscaleHost").isNotBlank()) {
-                        body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                            text = "Remote access"
+                    val rowActions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val actionGap = (8 * activity.resources.displayMetrics.density).toInt()
+                    fun addRowAction(label: String, onClick: () -> Unit) {
+                        rowActions.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                            text = label
                             isAllCaps = false
-                            setOnClickListener { remoteAccessDialog(activity, row) }
+                            minWidth = 0
+                            minimumWidth = 0
+                            setOnClickListener { onClick() }
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                if (rowActions.childCount > 0) marginStart = actionGap
+                            }
                         })
                     }
+                    if (granted) {
+                        addRowAction("Forget") {
+                            thread(name = "mesa-forget") {
+                                MesaReciprocal.forgetPeer(activity, row)
+                                activity.runOnUiThread {
+                                    toast(activity, "Forgot that device.")
+                                    dialog.dismiss()
+                                    showMachines(activity)
+                                }
+                            }
+                        }
+                    }
+                    if (!asUser && row.optString("tailscaleHost").isNotBlank()) {
+                        addRowAction("Remote access") { remoteAccessDialog(activity, row) }
+                    }
+                    if (rowActions.childCount > 0) body.addView(rowActions)
                 }
                 renderInvites(activity, body, snap, dialog)
                 renderPeople(activity, body, snap, dialog)

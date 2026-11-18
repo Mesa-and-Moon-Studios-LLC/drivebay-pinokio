@@ -11,8 +11,8 @@ android {
         applicationId = "com.mesaandmoon.drivebay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33816
-        versionName = "3.38.16"
+        versionCode = 33817
+        versionName = "3.38.17"
     }
 
     buildFeatures {

@@ -121,6 +121,7 @@
     <string name="mesa_email">Continue with email</string>
     <string name="mesa_sign_out">Sign out</string>
     <string name="mesa_email_title">Mesa and Moon email</string>
+    <string name="close">Close</string>
     <string name="mesa_machines">Open my devices</string>
     <string name="mesa_hidden">Hide this phone from my other machines</string>
     <string name="mesa_signed_out">Not signed in. Drivebay still works.</string>

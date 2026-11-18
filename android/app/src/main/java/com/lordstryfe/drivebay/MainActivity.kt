@@ -1303,7 +1303,7 @@ class MainActivity : AppCompatActivity() {
         val builder = AlertDialog.Builder(this)
             .setTitle(R.string.error_log_title)
             .setMessage(log ?: getString(R.string.error_log_empty))
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.close, null)
         if (log != null) {
             builder.setPositiveButton(R.string.error_log_share) { _, _ ->
                 val send = Intent(Intent.ACTION_SEND).apply {

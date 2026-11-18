@@ -2,6 +2,10 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.38.17 (not released)
+
+- Android 3.38.17 (versionCode 33817). The Open my devices dialog uses Close instead of Cancel, and so do other info-only dialogs (Downloads and Error log) where nothing is being canceled. Each machine's Forget and Remote access buttons sit side by side as half-width outlined buttons, with Open drives still full width.
+
 ## 3.38.16 (not released)
 
 - Invited people can see pending invitations for the Google or Apple account they signed in with, enter the user join password, request to join, and see a waiting-for-owner-approval state. After approval, the owner's machines appear in My devices and the explorer, limited to the Shared folder, that person's private folder, and any extra grants.

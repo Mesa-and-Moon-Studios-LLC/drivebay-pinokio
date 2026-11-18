@@ -38,7 +38,7 @@ class DownloadsList(
         AlertDialog.Builder(activity)
             .setTitle(R.string.downloads_title)
             .setView(scroll)
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.close, null)
             .show()
     }
 

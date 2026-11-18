@@ -328,6 +328,10 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ## Changelog
 
+### 3.38.17 (not released)
+
+Android 3.38.17 (versionCode 33817). Open my devices uses Close instead of Cancel, as do other info-only dialogs. Forget and Remote access sit side by side under the full-width Open drives button.
+
 ### 3.38.16 (not released)
 
 Invited people can join from desktop and Android, hosts publish the member-visible machine directory on heartbeat, and the app reports version 3.38.16. The live license cap stays documented until licenses are uid-linked.
