@@ -536,7 +536,7 @@ class LinkedBrowserActivity : AppCompatActivity() {
 
     private fun chooseMachine() {
         if (sources.size < 2) {
-            toast("Join another machine from My machines to browse it here.")
+            toast("Join another device from My devices to browse it here.")
             return
         }
         val all = sources.values.toList()

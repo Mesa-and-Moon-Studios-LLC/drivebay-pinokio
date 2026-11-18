@@ -8,11 +8,11 @@ From 3.38, the cloud stores an encrypted machine directory. Your devices encrypt
 
 On this PC, open Settings. **Continue with Google**, **Continue with Apple**, and email with a password use the same Firebase account as the Mesa and Moon vault games. The buttons need `mesa-firebase.json` in the Drivebay data directory. Until that file exists they do not send a token, and Drivebay keeps working.
 
-Email can create an account, sign in, sign out, and send a password reset email. The password goes to Firebase and is not written on this machine. Drivebay stores the Firebase ID token and refresh token in `mesa-account.json`, the same file Google and Apple use. An email that already belongs to Google or Apple is not a second account. Drivebay does not add a password onto that login. It tells you to use the Google or Apple button, so My machines, registration, the hidden flag, and shared folders stay on that one uid.
+Email can create an account, sign in, sign out, and send a password reset email. The password goes to Firebase and is not written on this machine. Drivebay stores the Firebase ID token and refresh token in `mesa-account.json`, the same file Google and Apple use. An email that already belongs to Google or Apple is not a second account. Drivebay does not add a password onto that login. It tells you to use the Google or Apple button, so My devices, registration, the hidden flag, and shared folders stay on that one uid.
 
 Signing in registers this machine. It repeats about once a minute while Drivebay is running so the others can see it as online (last seen within two minutes).
 
-## My machines
+## My devices
 
 Settings lists every machine on the login, with online or offline, Join, Connect, and Forget. The address is the Tailscale address when the machine has one, then the LAN address. The public address is used only when that machine turned on direct internet. Connect over the public internet shows this warning and waits for a separate click:
 
@@ -22,10 +22,10 @@ Direct internet opens this port on the public network. Anyone who can reach that
 
 Your own machines on the same login see each other's whole drives, the same drives the local file browser shows (and honoring Drive access and the server lock). Getting there takes two things at once:
 
-1. **The join password.** Set it once on the first trusted device (Settings, My machines, Set a join password). It is the account passphrase that already encrypts the machine list. It is never stored or sent in plaintext. A new device unlocks the account key with it, then proves it holds that key with an HMAC bound to the host machine, its own machine id, and a one-time request secret. It also signs the request with its own device key, and the host checks that signature against the public key in the account directory.
+1. **The join password.** Set it once on the first trusted device (Settings, My devices, Set a join password). It is the account passphrase that already encrypts the machine list. It is never stored or sent in plaintext. A new device unlocks the account key with it, then proves it holds that key with an HMAC bound to the host machine, its own machine id, and a one-time request secret. It also signs the request with its own device key, and the host checks that signature against the public key in the account directory.
 2. **An approval on a trusted device.** The host shows "<name> wants to join" under Join requests. Nothing is granted until someone on that machine clicks Approve.
 
-After that the new device holds a durable trusted-device grant on that host. The grant is tied to the device key, a pair token whose hash the host keeps in `pair-state.json`, and the host checks it on every WebDAV request, only for Tailscale or LAN peers. Settings lists trusted devices under My machines. **Forget** deletes the grant and the next request is refused.
+After that the new device holds a durable trusted-device grant on that host. The grant is tied to the device key, a pair token whose hash the host keeps in `pair-state.json`, and the host checks it on every WebDAV request, only for Tailscale or LAN peers. Settings lists trusted devices under My devices. **Forget** deletes the grant and the next request is refused.
 
 A device that joined only with a 6-digit code, or from outside Tailscale and the LAN, gets the shared folders and nothing else.
 
@@ -49,7 +49,7 @@ Phone-as-drive from 3.36.6 and 3.36.7 is unchanged aside from this name. The cod
 
 ## Phones
 
-The Android app in this repo has the same account buttons, a hidden switch, per-folder read-only or read-write, and My machines. Connect asks for the code, then lists that PC's shared folders inside the app. Android does not create an operating-system drive letter. PCs mount the phone with the existing phone-as-drive WebDAV port.
+The Android app in this repo has the same account buttons, a hidden switch, per-folder read-only or read-write, and My devices. Connect asks for the code, then lists that PC's shared folders inside the app. Android does not create an operating-system drive letter. PCs mount the phone with the existing phone-as-drive WebDAV port.
 
 ## Cloud API
 

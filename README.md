@@ -346,7 +346,7 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ### 3.37.0
 - Optional Mesa and Moon sign-in from Settings (Google and Apple). Drivebay still works with nobody signed in. The cloud stores connection info only. Your files never touch Mesa and Moon servers.
-- Settings shows My machines. Each other machine mounts as its own network drive. Shared folders start empty, and WebDAV on `/dav/` only exposes the folders you chose. Opening a machine needs a 6-digit code or an approval on that machine.
+- Settings shows My devices. Each other machine mounts as its own network drive. Shared folders start empty, and WebDAV on `/dav/` only exposes the folders you chose. Opening a machine needs a 6-digit code or an approval on that machine.
 - Android 3.37.0 (versionCode 33700) has the same sign-in, hidden switch, and shared-folder access. The phone lists a PC's folders in the app.
 - The Windows installer and the server report 3.37.0. `/api/health` returns `version` 3.37.0.
 

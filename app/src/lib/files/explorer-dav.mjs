@@ -144,7 +144,7 @@ export function extOf(name) {
 export function describeFailure(status, body = "") {
   const text = String(body || "").trim().split("\n")[0].slice(0, 200);
   if (status === 0 || status == null) return { code: "offline", message: "Could not reach that machine. Is it on, and on your network or Tailscale?" };
-  if (status === 401) return { code: "unauthorized", message: "That machine no longer trusts this computer. Join it again from My machines." };
+  if (status === 401) return { code: "unauthorized", message: "That machine no longer trusts this computer. Join it again from My devices." };
   if (status === 403) return { code: "denied", message: text || "That machine does not allow this." };
   if (status === 404) return { code: "missing", message: "That item is gone. Refresh the folder." };
   if (status === 405) return { code: "denied", message: "That machine does not allow this here." };

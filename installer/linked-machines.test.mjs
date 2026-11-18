@@ -432,7 +432,7 @@ test("sign-in URLs match Google and Apple and the docs name the cloud rules", ()
   assert.match(ui, /Continue with Apple/);
   assert.match(ui, /Create account/);
   assert.match(ui, /Send reset link/);
-  assert.match(ui, /My machines/);
+  assert.match(ui, /My devices/);
   const phoneUi = fs.readFileSync(path.join(root, "app/src/components/settings/phone-drive.tsx"), "utf8");
   assert.equal(phoneUi.includes("Windows drive letter"), false);
   assert.equal(phoneUi.includes("phone-letter"), false);
@@ -573,7 +573,7 @@ test("the PHP token check accepts an email provider and refuses an anonymous one
   assert.equal(php.stdout.trim(), "email google apple no-anon missing");
 });
 
-test("own machines in My machines join with a password, not a 6-digit code", () => {
+test("own machines in My devices join with a password, not a 6-digit code", () => {
   const ui = fs.readFileSync(path.join(root, "app/src/components/settings/linked-machines.tsx"), "utf8");
   const start = ui.indexOf("export function MyMachinesSection");
   const end = ui.indexOf("export function SharingSection");

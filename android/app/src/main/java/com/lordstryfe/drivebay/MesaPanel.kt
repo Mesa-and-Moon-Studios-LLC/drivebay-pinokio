@@ -24,7 +24,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Mesa and Moon sign-in and My machines on the phone.
+ * Mesa and Moon sign-in and My devices on the phone.
  * Pair tokens stay in the local vault. The cloud gets connection info only.
  */
 object MesaPanel {
@@ -44,6 +44,12 @@ object MesaPanel {
         hidden.setOnCheckedChangeListener { _, checked ->
             share.setHidden(checked)
             register(activity)
+        }
+        val advancedToggle = activity.findViewById<MaterialButton>(R.id.advancedToggle)
+        val advancedBox = activity.findViewById<View>(R.id.advancedBox)
+        advancedToggle.setOnClickListener {
+            advancedBox.visibility = if (advancedBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            syncAdvancedLabel(activity)
         }
         refresh(activity, status)
         google.setOnClickListener { start(activity, "google") }
@@ -92,87 +98,116 @@ object MesaPanel {
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
+    private class Snapshot(val machines: JSONArray, val locked: Boolean, val wraps: JSONArray, val needsPassword: Boolean = false, val raw: Directory? = null)
+
+    @Volatile
+    private var devicesGen = 0
+    private val devicePool: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "mesa-devices").apply { isDaemon = true }
+    }
+    private const val CACHE_KEY = "mesa-devices-cache"
+
+    private fun saveDevicesCache(activity: Activity, snap: Snapshot) {
+        runCatching {
+            val json = JSONObject().put("locked", snap.locked).put("wraps", snap.wraps).put("machines", snap.machines)
+            CredentialVault(activity).save(CACHE_KEY, json.toString())
+        }
+    }
+
+    private fun loadDevicesCache(activity: Activity): Snapshot? = runCatching {
+        val text = CredentialVault(activity).load(CACHE_KEY)?.takeIf { it.isNotBlank() } ?: return null
+        val json = JSONObject(text)
+        Snapshot(json.getJSONArray("machines"), json.optBoolean("locked"), json.optJSONArray("wraps") ?: JSONArray())
+    }.getOrNull()
+
+    /** A quick TCP check of a device's saved address. True when something answers within the short timeout. */
+    private fun reachable(machine: JSONObject): Boolean {
+        val url = MesaCloud.connectionUrl(machine)
+        if (url.isEmpty()) return false
+        return runCatching {
+            val uri = java.net.URI(url)
+            val port = if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress(uri.host, port), 1500) }
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Opens My devices at once. The saved list draws first, the cloud and every device are checked in parallel
+     * off the main thread, and the list, join requests and status chips fill in as answers arrive.
+     */
     private fun showMachines(activity: Activity) {
         val config = loadConfig(activity)
         val session = loadSession(activity)
         if (config == null || session == null) {
-            toast(activity, "Sign in to Mesa and Moon to see your machines.")
+            toast(activity, "Sign in to Mesa and Moon to see your devices.")
             return
         }
-        thread(name = "mesa-machines") {
-            // Refresh this phone's own record first so the other machines see it as online.
-            registerBlocking(activity)
-            val token = freshToken(activity, config, false)
-            var directory = token?.let { fetchDirectory(config, it, machineId(activity)) }
-            if (directory == null && token != null) {
-                // The cloud may have refused a token that still looked fine here. Get a new one and try once more.
-                directory = freshToken(activity, config, true)?.let { fetchDirectory(config, it, machineId(activity)) }
+        val gen = ++devicesGen
+        val handle = DevicesLoader.Handle()
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 0)
+        }
+        body.addView(TextView(activity).apply { text = "Loading your devices\u2026"; alpha = 0.7f })
+        val dialog = android.app.AlertDialog.Builder(activity)
+            .setTitle(R.string.mesa_machines)
+            .setView(android.widget.ScrollView(activity).apply { addView(body) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnDismissListener { handle.cancel() }
+        dialog.show()
+
+        val lock = Any()
+        var snapshot: Snapshot? = null
+        var fromCache = true
+        var offlineNote: String? = null
+        val pendingAll = JSONArray()
+        val pendingNotes = mutableListOf<String>()
+        val reach = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        val chips = HashMap<String, TextView>()
+        val vault = CredentialVault(activity)
+        val selfId = machineId(activity)
+
+        fun chipText(row: JSONObject): String {
+            val online = MesaCloud.isOnline(row.optString("lastSeen"), System.currentTimeMillis())
+            val id = row.optString("machineId")
+            val base = row.optString("type") + " \u00B7 " + if (online) "online" else "offline"
+            return when (reach[id]) {
+                true -> "$base \u00B7 reachable"
+                false -> "$base \u00B7 not reachable right now"
+                null -> "$base \u00B7 checking\u2026"
             }
-            if (directory == null) {
-                val message = if (loadSession(activity) == null) {
-                    "Your Mesa and Moon sign-in expired. Sign in again."
-                } else {
-                    "The Mesa and Moon cloud did not return machines."
-                }
-                activity.runOnUiThread { toast(activity, message) }
-                return@thread
-            }
-            var dek = loadDek(activity)
-            if (directory.locked && dek == null) {
-                // The list is encrypted with the join password. Ask for it, then reopen.
-                activity.runOnUiThread {
-                    askJoinPassword(activity, directory.wraps) { showMachines(activity) }
-                }
-                return@thread
-            }
-            val list = if (directory.locked && dek != null) openLocked(dek, directory.machines) else directory.machines
-            lastMachines = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-            MesaSponsor.attach(activity)
-            val pendingAll = org.json.JSONArray()
-            val pendingNotes = mutableListOf<String>()
-            val vault = CredentialVault(activity)
-            val checked = mutableSetOf<String>()
-            fun considerHost(id: String, origin: String?, name: String) {
-                if (id.isBlank() || id == machineId(activity) || !checked.add(id)) return
-                val token = vault.load("link-$id").orEmpty()
-                if (token.isBlank()) return
-                val resolved = origin?.takeIf { it.isNotBlank() } ?: vault.load("link-url-$id")?.takeIf { it.isNotBlank() }
-                if (resolved.isNullOrBlank()) {
-                    pendingNotes.add("No reachable address for $name.")
-                    return
-                }
-                if (origin?.isNotBlank() == true) vault.save("link-url-$id", origin)
-                val found = MesaSponsor.listPending(resolved, token)
-                if (found.pending.length() == 0) {
-                    if (found.error != null) pendingNotes.add("Could not list join requests on $name.")
-                    return
-                }
-                if (vault.load("link-scope-$id").orEmpty() != "full") vault.save("link-scope-$id", "full")
-                for (j in 0 until found.pending.length()) pendingAll.put(found.pending.getJSONObject(j))
-            }
-            for (i in 0 until list.length()) {
-                val row = list.optJSONObject(i) ?: continue
-                if (row.optString("type") == "phone") continue
-                val id = row.optString("machineId")
-                considerHost(id, MesaReciprocal.originOf(row), row.optString("displayName").ifBlank { "that computer" })
-            }
-            for (key in vault.ids()) {
-                if (!key.startsWith("link-") || key.startsWith("link-scope-") || key.startsWith("link-url-")) continue
-                considerHost(key.removePrefix("link-"), vault.load("link-url-" + key.removePrefix("link-")), "a saved computer")
-            }
-            if (checked.none { vault.load("link-$it").orEmpty().isNotBlank() }) {
-                pendingNotes.add("This phone can approve a join once it has a full trusted connection to a computer. Until then, approve on the Mac: open Settings and tap Approve in the Join requests box at the top.")
-            }
+        }
+
+        fun updateChip(id: String) {
             activity.runOnUiThread {
-                val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-                if (pendingAll.length() > 0 || pendingNotes.isNotEmpty()) {
+                if (handle.cancelled || gen != devicesGen) return@runOnUiThread
+                val chip = chips[id] ?: return@runOnUiThread
+                val row = snapshot?.let { s -> (0 until s.machines.length()).map { s.machines.getJSONObject(it) }.firstOrNull { it.optString("machineId") == id } } ?: return@runOnUiThread
+                chip.text = chipText(row)
+            }
+        }
+
+        fun render() {
+            activity.runOnUiThread {
+                if (handle.cancelled || gen != devicesGen) return@runOnUiThread
+                val snap = synchronized(lock) { snapshot } ?: return@runOnUiThread
+                val list = snap.machines
+                chips.clear()
+                body.removeAllViews()
+                offlineNote?.let { note ->
+                    body.addView(TextView(activity).apply { text = note; textSize = 12f; alpha = 0.7f; setPadding(0, 0, 0, 8) })
+                }
+                val pendingCopy = synchronized(lock) { JSONArray(pendingAll.toString()) to pendingNotes.toList() }
+                if (pendingCopy.first.length() > 0 || pendingCopy.second.isNotEmpty()) {
                     body.addView(TextView(activity).apply {
                         text = "Join requests"
                         textSize = 16f
                         setTypeface(typeface, android.graphics.Typeface.BOLD)
                         setPadding(0, 8, 0, 8)
                     })
-                    for (note in pendingNotes) {
+                    for (note in pendingCopy.second) {
                         body.addView(TextView(activity).apply {
                             text = note
                             textSize = 12f
@@ -180,11 +215,11 @@ object MesaPanel {
                             setPadding(0, 0, 0, 8)
                         })
                     }
-                    for (i in 0 until pendingAll.length()) {
-                        val req = pendingAll.getJSONObject(i)
+                    for (i in 0 until pendingCopy.first.length()) {
+                        val req = pendingCopy.first.getJSONObject(i)
                         val hostLabel = req.optString("hostName").ifBlank { "a trusted computer" }
                         body.addView(TextView(activity).apply {
-                            text = (req.optString("name").ifBlank { "A machine" }) + " wants to join " + hostLabel + "."
+                            text = (req.optString("name").ifBlank { "A device" }) + " wants to join " + hostLabel + "."
                             textSize = 14f
                             setPadding(0, 16, 0, 0)
                         })
@@ -198,7 +233,7 @@ object MesaPanel {
                         body.addView(MaterialButton(activity).apply {
                             text = "Approve"
                             isAllCaps = false
-                            setOnClickListener { approvePending(activity, req, list, directory.wraps) }
+                            setOnClickListener { approvePending(activity, req, list, snap.wraps) }
                         })
                         body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                             text = "Deny"
@@ -208,35 +243,37 @@ object MesaPanel {
                     }
                 }
                 if (list.length() == 0) {
-                    body.addView(TextView(activity).apply { text = "No machines on this login yet." })
+                    body.addView(TextView(activity).apply { text = "No devices on this login yet." })
                 }
                 body.addView(MaterialButton(activity).apply {
-                    text = "Browse files (this phone and joined machines)"
+                    text = "Browse files (this phone and joined devices)"
                     isAllCaps = false
                     setOnClickListener { openExplorer(activity, null) }
                 })
-                if (!directory.locked) {
+                if (!snap.locked) {
                     body.addView(TextView(activity).apply {
-                        text = "No join password is set yet. Set one on a computer (Settings, My machines) to join with a password and an approval."
+                        text = "No join password is set yet. Set one on a computer (Settings, My devices) to join with a password and an approval."
                         textSize = 12f
                         setPadding(0, 8, 0, 8)
                     })
                 }
                 for (i in 0 until list.length()) {
                     val row = list.getJSONObject(i)
-                    val online = MesaCloud.isOnline(row.optString("lastSeen"), System.currentTimeMillis())
-                    val isSelf = row.optString("machineId") == machineId(activity)
+                    val id = row.optString("machineId")
+                    val isSelf = id == selfId
                     body.addView(TextView(activity).apply {
                         text = row.optString("displayName") + if (isSelf) " (this phone)" else ""
                         textSize = 16f
                         setTypeface(typeface, android.graphics.Typeface.BOLD)
                         setPadding(0, 28, 0, 0)
                     })
-                    body.addView(TextView(activity).apply {
-                        text = row.optString("type") + " · " + if (online) "online" else "offline"
+                    val chip = TextView(activity).apply {
+                        text = if (isSelf) row.optString("type") + " \u00B7 this phone" else chipText(row)
                         textSize = 12f
                         alpha = 0.7f
-                    })
+                    }
+                    if (!isSelf) chips[id] = chip
+                    body.addView(chip)
                     if (isSelf) continue
                     val granted = hasOpenGrant(activity, row)
                     if (granted) {
@@ -252,20 +289,19 @@ object MesaPanel {
                                 thread(name = "mesa-forget") {
                                     MesaReciprocal.forgetPeer(activity, row)
                                     activity.runOnUiThread {
-                                        toast(activity, "Forgot that machine.")
+                                        toast(activity, "Forgot that device.")
+                                        dialog.dismiss()
                                         showMachines(activity)
                                     }
                                 }
                             }
                         })
-                    } else {
-                        if (directory.locked) {
-                            body.addView(MaterialButton(activity).apply {
-                                text = "Join"
-                                isAllCaps = false
-                                setOnClickListener { joinMachine(activity, row, directory.wraps) }
-                            })
-                        }
+                    } else if (snap.locked) {
+                        body.addView(MaterialButton(activity).apply {
+                            text = "Join"
+                            isAllCaps = false
+                            setOnClickListener { joinMachine(activity, row, snap.wraps) }
+                        })
                     }
                     if (row.optString("tailscaleHost").isNotBlank()) {
                         body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
@@ -275,13 +311,104 @@ object MesaPanel {
                         })
                     }
                 }
-                android.app.AlertDialog.Builder(activity)
-                    .setTitle(R.string.mesa_machines)
-                    .setView(body)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
             }
         }
+
+        // Join-request lookup for one device. Runs in parallel with the others, with its own short timeouts.
+        fun considerHost(id: String, origin: String?, name: String) {
+            if (id.isBlank() || id == selfId) return
+            val token = vault.load("link-$id").orEmpty()
+            if (token.isBlank()) return
+            val resolved = origin?.takeIf { it.isNotBlank() } ?: vault.load("link-url-$id")?.takeIf { it.isNotBlank() }
+            if (resolved.isNullOrBlank()) {
+                synchronized(lock) { pendingNotes.add("No reachable address for $name.") }
+                return
+            }
+            if (origin?.isNotBlank() == true) vault.save("link-url-$id", origin)
+            val found = MesaSponsor.listPending(resolved, token)
+            if (found.pending.length() == 0) {
+                if (found.error != null) synchronized(lock) { pendingNotes.add("Could not list join requests on $name.") }
+                return
+            }
+            if (vault.load("link-scope-$id").orEmpty() != "full") vault.save("link-scope-$id", "full")
+            synchronized(lock) { for (j in 0 until found.pending.length()) pendingAll.put(found.pending.getJSONObject(j)) }
+        }
+
+        DevicesLoader.load(
+            devicePool,
+            handle,
+            DevicesLoader.Callbacks<Snapshot, JSONObject>(
+                cached = { loadDevicesCache(activity) },
+                fetch = {
+                    val token = freshToken(activity, config, false)
+                    var directory = token?.let { fetchDirectory(config, it, selfId) }
+                    if (directory == null && token != null) {
+                        // The cloud may have refused a token that still looked fine here. Get a new one and try once more.
+                        directory = freshToken(activity, config, true)?.let { fetchDirectory(config, it, selfId) }
+                    }
+                    if (directory == null) {
+                        null
+                    } else {
+                        val dek = loadDek(activity)
+                        if (directory.locked && dek == null) {
+                            Snapshot(JSONArray(), true, directory.wraps, needsPassword = true)
+                        } else {
+                            val opened = if (directory.locked && dek != null) openLocked(dek, directory.machines) else directory.machines
+                            Snapshot(opened, directory.locked, directory.wraps, raw = directory)
+                        }
+                    }
+                },
+                machinesOf = { s -> (0 until s.machines.length()).mapNotNull { s.machines.optJSONObject(it) } },
+                idOf = { it.optString("machineId") },
+                afterFetch = { snap ->
+                    if (!snap.needsPassword) {
+                        saveDevicesCache(activity, snap)
+                        lastMachines = (0 until snap.machines.length()).mapNotNull { snap.machines.optJSONObject(it) }
+                        MesaSponsor.attach(activity)
+                        // Refresh this phone's own record so the other devices see it as online.
+                        registerBlocking(activity, snap.raw)
+                    }
+                },
+                perMachine = { row ->
+                    val id = row.optString("machineId")
+                    val phone = row.optString("type") == "phone"
+                    if (id.isNotBlank() && id != selfId) {
+                        reach[id] = reachable(row)
+                        updateChip(id)
+                        if (!phone) considerHost(id, MesaReciprocal.originOf(row), row.optString("displayName").ifBlank { "that computer" })
+                    }
+                },
+                onList = { snap, cached ->
+                    if (snap.needsPassword) {
+                        activity.runOnUiThread {
+                            if (handle.cancelled) return@runOnUiThread
+                            dialog.dismiss()
+                            askJoinPassword(activity, snap.wraps) { showMachines(activity) }
+                        }
+                    } else {
+                        synchronized(lock) {
+                            snapshot = snap
+                            fromCache = cached
+                            if (!cached) offlineNote = null
+                        }
+                        if (!cached) lastMachines = (0 until snap.machines.length()).mapNotNull { snap.machines.optJSONObject(it) }
+                        render()
+                    }
+                },
+                onFetchFailed = { hadCached ->
+                    val expired = loadSession(activity) == null
+                    offlineNote = if (expired) "Your Mesa and Moon sign-in expired. Sign in again."
+                    else if (hadCached) "Could not reach the cloud. Showing your saved devices."
+                    else "The Mesa and Moon cloud did not return devices."
+                    if (hadCached) render() else activity.runOnUiThread {
+                        if (handle.cancelled) return@runOnUiThread
+                        body.removeAllViews()
+                        body.addView(TextView(activity).apply { text = offlineNote })
+                    }
+                },
+                onChecksDone = { render() },
+            ),
+        )
     }
 
     private fun connect(activity: Activity, machine: JSONObject) {
@@ -489,7 +616,7 @@ object MesaPanel {
     }
 
     /** Plain connection info until the list is locked, then an envelope sealed with the account key. */
-    private fun registerBlocking(activity: Activity) {
+    private fun registerBlocking(activity: Activity, known: Directory? = null) {
         val config = loadConfig(activity) ?: return
         val session = loadSession(activity) ?: return
         val share = PhoneShareStore(activity)
@@ -507,7 +634,7 @@ object MesaPanel {
             "",
         )
         val token = freshToken(activity, config, false) ?: return
-        val directory = fetchDirectory(config, token, machineId(activity))
+        val directory = known ?: fetchDirectory(config, token, machineId(activity))
         val payload = if (directory?.locked == true) {
             val dek = loadDek(activity) ?: return
             runCatching { MesaVault.encryptDirectory(dek, body) }.getOrNull() ?: return
@@ -537,10 +664,25 @@ object MesaPanel {
         activity.findViewById<View>(R.id.mesaApple).visibility = show
         activity.findViewById<View>(R.id.mesaEmail).visibility = show
         activity.findViewById<View>(R.id.mesaSignOut).visibility = if (signedIn) View.VISIBLE else View.GONE
+        // Signed in: own devices come from the account, so the by-address form stays folded away.
+        // Signed out: the form is the way in, so it opens. Only a change of state resets what the user chose.
+        val box = activity.findViewById<View>(R.id.advancedBox)
+        if (box.tag != signedIn) {
+            box.tag = signedIn
+            box.visibility = if (signedIn) View.GONE else View.VISIBLE
+        }
+        syncAdvancedLabel(activity)
+    }
+
+    private fun syncAdvancedLabel(activity: Activity) {
+        val open = activity.findViewById<View>(R.id.advancedBox).visibility == View.VISIBLE
+        activity.findViewById<MaterialButton>(R.id.advancedToggle).text =
+            (if (open) "\u25BE " else "\u25B8 ") + activity.getString(R.string.add_by_address)
     }
 
     private fun clearSession(activity: Activity) {
         CredentialVault(activity).forget("mesa-refresh")
+        CredentialVault(activity).forget(CACHE_KEY)
         activity.getSharedPreferences("drivebay_mesa", Activity.MODE_PRIVATE).edit()
             .remove("idToken")
             .remove("email")
@@ -870,7 +1012,7 @@ object MesaPanel {
 
     private fun joinMachine(activity: Activity, machine: JSONObject, wraps: JSONArray) {
         if (machine.optString("type") == "phone") {
-            toast(activity, "Join this phone from that phone: open My machines and pick this device.")
+            toast(activity, "Join this phone from that phone: open My devices and pick this device.")
             return
         }
         val url = MesaCloud.connectionUrl(machine)
@@ -894,7 +1036,7 @@ object MesaPanel {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val waiting = android.app.AlertDialog.Builder(activity)
             .setTitle(machine.optString("displayName"))
-            .setMessage("Waiting for a trusted device on ${machine.optString("displayName")} to approve this phone. Open Drivebay Settings there, My machines, and tap Approve.")
+            .setMessage("Waiting for a trusted device on ${machine.optString("displayName")} to approve this phone. Open Drivebay Settings there, My devices, and tap Approve.")
             .setNegativeButton(android.R.string.cancel) { _, _ -> cancelled.set(true) }
             .setCancelable(false)
             .show()

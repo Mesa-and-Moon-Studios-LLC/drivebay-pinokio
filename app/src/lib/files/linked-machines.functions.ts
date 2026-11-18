@@ -348,7 +348,7 @@ export const connectLinkedMachine = createServerFn({ method: "POST" })
           return {
             ok: false as const,
             needsPassword: true as const,
-            message: "Enter your join password first. Unlock the machine list on this device in My machines, then join.",
+            message: "Enter your join password first. Unlock the machine list on this device in My devices, then join.",
           };
         }
         const parts = { hostId: machine.machineId, peerId: self.machineId, secret };
@@ -526,7 +526,7 @@ export const unlockLinkedVault = createServerFn({ method: "POST" })
     void import("./linked-mesh.mjs").then((mesh) => mesh.meshTrustedPeers(home, { mount: mountSaved }).catch(() => {}));
     const message = joins.asked
       ? `The machine list is unlocked. Waiting for a trusted device on ${joins.names[0]} to approve this computer.`
-      : "The machine list is unlocked on this device. Open My machines and click Join on a trusted computer, then approve it there.";
+      : "The machine list is unlocked on this device. Open My devices and click Join on a trusted computer, then approve it there.";
     return { ok: true as const, pending: joins.asked > 0, message };
   });
 
@@ -655,7 +655,7 @@ async function sendJoinRequest(home: string, machineId: string, url: string) {
   const self = store.loadIdentity(home);
   const dek = vault.loadDek(home);
   if (!dek || !self?.privateKey || !self.machineId) {
-    return { ok: false as const, error: "Enter your join password first. Unlock the machine list on this device in My machines, then join." };
+    return { ok: false as const, error: "Enter your join password first. Unlock the machine list on this device in My devices, then join." };
   }
   const secret = machines.randomToken();
   const parts = { hostId: machineId, peerId: self.machineId, secret };

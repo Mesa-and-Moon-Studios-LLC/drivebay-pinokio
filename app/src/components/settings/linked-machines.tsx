@@ -620,7 +620,7 @@ export function JoinRequestsBanner() {
   );
 }
 
-/** My machines group: join password, join requests, trusted devices, and your other machines. */
+/** My devices group: join password, join requests, trusted devices, and your other machines. */
 export function MyMachinesSection() {
   const {
     status, signedIn, machines, listNote, busy, setBusy, remoteMinutes, setRemoteMinutes,

@@ -329,7 +329,7 @@ object DavBrowse {
         val host = body.trim().lines().firstOrNull().orEmpty().take(160)
         return when (status) {
             null, 0 -> "Could not reach that machine. Is it on, and on your network or Tailscale?"
-            401 -> "That machine no longer trusts this phone. Join it again from My machines."
+            401 -> "That machine no longer trusts this phone. Join it again from My devices."
             403 -> if (host.isNotEmpty()) host else "That machine does not allow this."
             404 -> "That item is gone. Pull down to refresh."
             405 -> "That machine does not allow this here."

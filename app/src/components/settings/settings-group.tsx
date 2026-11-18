@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export const SETTINGS_GROUPS = [
   { id: "account", label: "Account" },
   { id: "this-machine", label: "This machine" },
-  { id: "my-machines", label: "My machines" },
+  { id: "my-machines", label: "My devices" },
   { id: "sharing", label: "Sharing with others" },
   { id: "updates", label: "Updates" },
   { id: "advanced", label: "Advanced" },
