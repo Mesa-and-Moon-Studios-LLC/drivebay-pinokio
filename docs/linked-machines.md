@@ -29,6 +29,16 @@ After that the new device holds a durable trusted-device grant on that host. The
 
 A device that joined only with a 6-digit code, or from outside Tailscale and the LAN, gets the shared folders and nothing else.
 
+## Invited users
+
+The owner can invite another person by their Google or Apple email (Settings, My devices, People). Sign in with Apple is supported in the account model even if a client button ships later. The invited person must sign in with that exact account, enter a **user join password** that is separate from the admin join password, and still be accepted on a trusted admin device. The user password can only ever create a user-role device. User devices cannot approve joins, invite anyone, or change grants.
+
+Each network has a Shared folder that invited users see, read-only by default, and each user gets a private folder that only they and the owner can see (read and write for that user). Nothing else is visible until the owner grants a specific folder or drive. Extra grants start read-only; write and remote access are optional. When removing a person, the owner chooses whether to keep or delete that person's folder.
+
+User devices count toward the owner's plan device cap, the same cap as the owner's own machines (Pro 3, Elite 15, Enterprise 25 or more). Owner and lifetime codes stay unlimited.
+
+The cloud API (`api/members.php`) stores invites, membership, user-join wraps (not the password), grants, and member devices. File access is enforced on each DriveBay machine's WebDAV and explorer routes.
+
 ## Shared folders (for everyone else)
 
 Nothing is shared with people who are not your own trusted machines until you add a folder. Each folder is read-only or read-write. **Hide this machine** keeps it off the other machines' lists. The WebDAV server on this PC (`/dav/`) checks the list itself. A folder that is not on the list is not listed and is not readable. A read-only folder rejects upload, delete, and rename. Remote access (port forward, read-only or read-and-write, time limit) is unchanged.

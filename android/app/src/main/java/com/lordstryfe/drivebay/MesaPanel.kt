@@ -98,7 +98,7 @@ object MesaPanel {
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
-    private class Snapshot(val machines: JSONArray, val locked: Boolean, val wraps: JSONArray, val needsPassword: Boolean = false, val raw: Directory? = null)
+    private class Snapshot(val machines: JSONArray, val locked: Boolean, val wraps: JSONArray, val needsPassword: Boolean = false, val raw: Directory? = null, val people: JSONObject? = null)
 
     @Volatile
     private var devicesGen = 0
@@ -217,15 +217,14 @@ object MesaPanel {
                     }
                     for (i in 0 until pendingCopy.first.length()) {
                         val req = pendingCopy.first.getJSONObject(i)
-                        val hostLabel = req.optString("hostName").ifBlank { "a trusted computer" }
                         body.addView(TextView(activity).apply {
-                            text = (req.optString("name").ifBlank { "A device" }) + " wants to join " + hostLabel + "."
+                            text = MesaMembers.joinRequestCaption(req)
                             textSize = 14f
                             setPadding(0, 16, 0, 0)
                         })
-                        if (req.optBoolean("join")) {
+                        MesaMembers.joinRequestDetail(req)?.let { detail ->
                             body.addView(TextView(activity).apply {
-                                text = "Its join password and device key checked out."
+                                text = detail
                                 textSize = 12f
                                 alpha = 0.7f
                             })
@@ -311,6 +310,7 @@ object MesaPanel {
                         })
                     }
                 }
+                renderPeople(activity, body, snap, dialog)
             }
         }
 
@@ -354,7 +354,11 @@ object MesaPanel {
                             Snapshot(JSONArray(), true, directory.wraps, needsPassword = true)
                         } else {
                             val opened = if (directory.locked && dek != null) openLocked(dek, directory.machines) else directory.machines
-                            Snapshot(opened, directory.locked, directory.wraps, raw = directory)
+                            val people = token?.let { fresh ->
+                                val latest = freshToken(activity, config, false) ?: fresh
+                                MesaMembers.fetch(config.cloudApi, latest).body
+                            }
+                            Snapshot(opened, directory.locked, directory.wraps, raw = directory, people = people)
                         }
                     }
                 },
@@ -409,6 +413,154 @@ object MesaPanel {
                 onChecksDone = { render() },
             ),
         )
+    }
+
+    private fun renderPeople(activity: Activity, body: LinearLayout, snap: Snapshot, dialog: android.app.AlertDialog) {
+        val people = snap.people ?: return
+        val members = people.optJSONArray("members") ?: JSONArray()
+        body.addView(TextView(activity).apply {
+            text = "People"
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, 28, 0, 8)
+        })
+        body.addView(TextView(activity).apply {
+            text = "Invite someone by their Google or Apple email. They still need your approval, and they start with the Shared folder (read-only) and their own folder."
+            textSize = 12f
+            alpha = 0.7f
+            setPadding(0, 0, 0, 8)
+        })
+        body.addView(MaterialButton(activity).apply {
+            text = "Invite by email"
+            isAllCaps = false
+            setOnClickListener { invitePersonDialog(activity, dialog) }
+        })
+        if (members.length() == 0) {
+            body.addView(TextView(activity).apply {
+                text = "No one has been invited yet."
+                textSize = 12f
+                alpha = 0.7f
+            })
+            return
+        }
+        for (i in 0 until members.length()) {
+            val member = members.getJSONObject(i)
+            val key = member.optString("memberKey")
+            val grants = member.optJSONArray("grants") ?: MesaMembers.defaultGrants()
+            val sharedWrite = (0 until grants.length()).any {
+                val row = grants.getJSONObject(it)
+                (row.optString("kind") == "shared" || row.optString("path") == "shared") && row.optString("access") == "rw"
+            }
+            val remote = (0 until grants.length()).any { grants.getJSONObject(it).optBoolean("remoteAccess") }
+            body.addView(TextView(activity).apply {
+                text = member.optString("email") + " \u00B7 " + member.optString("status")
+                textSize = 14f
+                setPadding(0, 16, 0, 0)
+            })
+            if (member.optString("status") == "revoked") continue
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = if (sharedWrite) "Shared: read and write" else "Shared: read-only"
+                isAllCaps = false
+                setOnClickListener { updatePersonGrants(activity, dialog, key, MesaMembers.withSharedAccess(grants, !sharedWrite)) }
+            })
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = if (remote) "Remote access on" else "Remote access off"
+                isAllCaps = false
+                setOnClickListener { updatePersonGrants(activity, dialog, key, MesaMembers.withRemoteAccess(grants, !remote)) }
+            })
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Grant a folder"
+                isAllCaps = false
+                setOnClickListener { grantFolderDialog(activity, dialog, key, grants) }
+            })
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Remove, keep folder"
+                isAllCaps = false
+                setOnClickListener { removePerson(activity, dialog, key, true) }
+            })
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Remove and delete folder"
+                isAllCaps = false
+                setOnClickListener { removePerson(activity, dialog, key, false) }
+            })
+        }
+    }
+
+    private fun invitePersonDialog(activity: Activity, parent: android.app.AlertDialog) {
+        val input = android.widget.EditText(activity).apply {
+            hint = "friend@gmail.com"
+            inputType = android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        }
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Invite a person")
+            .setMessage("They must sign in with this exact Google or Apple account, then enter the user join password and wait for your approval.")
+            .setView(input)
+            .setPositiveButton("Invite") { _, _ ->
+                val email = input.text.toString().trim()
+                if (email.isBlank()) return@setPositiveButton
+                thread(name = "mesa-invite") {
+                    val config = loadConfig(activity) ?: return@thread
+                    val token = freshToken(activity, config, false)
+                    val result = if (token == null) MesaMembers.Result(false, error = "Sign in first.")
+                    else MesaMembers.invite(config.cloudApi, token, email)
+                    activity.runOnUiThread {
+                        toast(activity, if (result.ok) "Invited $email." else result.error ?: "Could not invite.")
+                        if (result.ok) {
+                            parent.dismiss()
+                            showMachines(activity)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun grantFolderDialog(activity: Activity, parent: android.app.AlertDialog, memberKey: String, grants: JSONArray) {
+        val input = android.widget.EditText(activity).apply { hint = "Folder path on the computer" }
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Grant a folder")
+            .setMessage("This starts as read-only. You can turn on write access later from this screen or from a computer.")
+            .setView(input)
+            .setPositiveButton("Grant read-only") { _, _ ->
+                val path = input.text.toString().trim()
+                if (path.isBlank()) return@setPositiveButton
+                updatePersonGrants(activity, parent, memberKey, MesaMembers.addReadOnlyGrant(grants, path))
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun updatePersonGrants(activity: Activity, parent: android.app.AlertDialog, memberKey: String, grants: JSONArray) {
+        thread(name = "mesa-grants") {
+            val config = loadConfig(activity) ?: return@thread
+            val token = freshToken(activity, config, false)
+            val result = if (token == null) MesaMembers.Result(false, error = "Sign in first.")
+            else MesaMembers.setGrants(config.cloudApi, token, memberKey, grants)
+            activity.runOnUiThread {
+                toast(activity, if (result.ok) "Access updated." else result.error ?: "Could not update access.")
+                if (result.ok) {
+                    parent.dismiss()
+                    showMachines(activity)
+                }
+            }
+        }
+    }
+
+    private fun removePerson(activity: Activity, parent: android.app.AlertDialog, memberKey: String, keepFolder: Boolean) {
+        thread(name = "mesa-remove") {
+            val config = loadConfig(activity) ?: return@thread
+            val token = freshToken(activity, config, false)
+            val result = if (token == null) MesaMembers.Result(false, error = "Sign in first.")
+            else MesaMembers.remove(config.cloudApi, token, memberKey, keepFolder)
+            activity.runOnUiThread {
+                toast(activity, if (result.ok) (if (keepFolder) "Removed. Their folder was kept." else "Removed, and their folder was deleted.") else result.error ?: "Could not remove that person.")
+                if (result.ok) {
+                    parent.dismiss()
+                    showMachines(activity)
+                }
+            }
+        }
     }
 
     private fun connect(activity: Activity, machine: JSONObject) {

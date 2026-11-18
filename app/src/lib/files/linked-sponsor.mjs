@@ -144,6 +144,9 @@ export function publicPendingList(state, { hostId = "", displayName = "" } = {})
         name: row.name,
         at: row.at,
         join: row.verified === true,
+        role: row.role === "user" ? "user" : "",
+        email: row.email || "",
+        memberKey: row.memberKey || "",
       })),
   };
 }
@@ -250,7 +253,15 @@ export async function spreadHonoredApproval(home, attestation, fetchImpl = fetch
 /** A full grant whose stored key, if any, matches the caller. */
 export function alreadyTrustedGrant(state, peerId, publicKey = "") {
   const grant = state?.grants?.[peerId];
-  if (!grant || grant.scope !== "full") return null;
+  if (!grant || grant.scope !== "full" || grant.role === "user") return null;
+  if (publicKey && grant.publicKey && grant.publicKey !== publicKey) return null;
+  return grant;
+}
+
+/** A previously approved invited-user device may re-pair as a user, never as admin. */
+export function alreadyTrustedUserGrant(state, peerId, publicKey = "") {
+  const grant = state?.grants?.[peerId];
+  if (!grant || grant.scope !== "user") return null;
   if (publicKey && grant.publicKey && grant.publicKey !== publicKey) return null;
   return grant;
 }

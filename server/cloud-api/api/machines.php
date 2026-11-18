@@ -2,6 +2,7 @@
 require dirname(__DIR__) . '/lib/bootstrap.php';
 require dirname(__DIR__) . '/lib/machines.php';
 require dirname(__DIR__) . '/lib/vault.php';
+require dirname(__DIR__) . '/lib/members.php';
 
 $user = drivebay_bearer();
 $uid = $user['sub'];
@@ -42,8 +43,12 @@ if ($method === 'POST') {
     if ($clean === null) {
         drivebay_fail(400, $locked ? 'That record is not an encrypted machine directory.' : 'That record is not connection info.');
     }
+    $cap = drivebay_can_add_device($pdo, $uid, $clean['machineId']);
+    if (empty($cap['ok'])) {
+        drivebay_fail(403, $cap['error']);
+    }
     drivebay_upsert_machine($pdo, $uid, $clean);
-    drivebay_json(['ok' => true]);
+    drivebay_json(['ok' => true, 'deviceCount' => $cap['count'], 'deviceLimit' => $cap['limit']]);
 }
 
 if ($method === 'DELETE') {

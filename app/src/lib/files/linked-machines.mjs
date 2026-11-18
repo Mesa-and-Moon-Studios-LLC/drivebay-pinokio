@@ -317,7 +317,14 @@ export function redeemCode(state, { code, peerId, name, now, token, tokenSalt })
   return { ok: true, token: String(token), state: { ...granted, code: null } };
 }
 
-export function addGrant(state, { peerId, name, token, tokenSalt, now, scope = "shares", publicKey = "" }) {
+export function grantScopeOf(scope, role = "") {
+  if (role === "user" || scope === "user") return "user";
+  if (scope === "full") return "full";
+  return "shares";
+}
+
+export function addGrant(state, { peerId, name, token, tokenSalt, now, scope = "shares", publicKey = "", role = "", memberKey = "", email = "", folders = null, remoteAccess = false }) {
+  const resolved = grantScopeOf(scope, role);
   return {
     ...state,
     grants: {
@@ -328,22 +335,39 @@ export function addGrant(state, { peerId, name, token, tokenSalt, now, scope = "
         name: cleanText(name, 80),
         createdAt: Number(now) || Date.now(),
         // "full" = every drive this machine shows locally (own machines that joined with the
-        // join password and were approved). "shares" = only the shared-folder list.
-        scope: scope === "full" ? "full" : "shares",
-        publicKey: scope === "full" ? cleanText(publicKey, 4096) : "",
+        // admin join password and were approved). "user" = invited user, only granted folders.
+        // "shares" = only the shared-folder list (6-digit code).
+        scope: resolved,
+        role: resolved === "user" ? "user" : resolved === "full" ? "admin" : "",
+        memberKey: resolved === "user" ? cleanText(memberKey, 64) : "",
+        email: resolved === "user" ? cleanText(email, 254) : "",
+        folders: resolved === "user" && Array.isArray(folders) ? folders : undefined,
+        remoteAccess: resolved === "user" && remoteAccess === true,
+        publicKey: resolved === "full" || resolved === "user" ? cleanText(publicKey, 4096) : "",
       },
     },
   };
 }
 
-export const GRANT_SCOPES = ["shares", "full"];
+export const GRANT_SCOPES = ["shares", "full", "user"];
 
 /** Which grant a pair token belongs to, or null. */
 export function grantForToken(state, token) {
   for (const [peerId, grant] of Object.entries(state?.grants || {})) {
     if (!grant?.salt || !grant.tokenHash) continue;
     if (secretsEqual(hashSecret(token, grant.salt), grant.tokenHash)) {
-      return { peerId, scope: grant.scope === "full" ? "full" : "shares", name: grant.name || "", publicKey: grant.publicKey || "" };
+      const scope = grantScopeOf(grant.scope, grant.role);
+      return {
+        peerId,
+        scope,
+        role: scope === "user" ? "user" : scope === "full" ? "admin" : "",
+        name: grant.name || "",
+        publicKey: grant.publicKey || "",
+        memberKey: grant.memberKey || "",
+        email: grant.email || "",
+        folders: Array.isArray(grant.folders) ? grant.folders : undefined,
+        remoteAccess: grant.remoteAccess === true,
+      };
     }
   }
   return null;
@@ -366,7 +390,7 @@ export function verifyPairToken(state, token) {
   return false;
 }
 
-export function startRequest(state, { id, fromId, name, secret, salt, now, verified = false, publicKey = "" }) {
+export function startRequest(state, { id, fromId, name, secret, salt, now, verified = false, publicKey = "", role = "", memberKey = "", email = "", folders = null, remoteAccess = false }) {
   const pending = (state.pending || []).filter((row) => Number(now) - Number(row.at) < CODE_TTL_MS).slice(-19);
   pending.push({
     id: cleanText(id, 64),
@@ -380,6 +404,11 @@ export function startRequest(state, { id, fromId, name, secret, salt, now, verif
     // True only when the join password proof and the device key were checked on this host.
     verified: verified === true,
     publicKey: verified === true ? cleanText(publicKey, 4096) : "",
+    role: role === "user" ? "user" : "",
+    memberKey: role === "user" ? cleanText(memberKey, 64) : "",
+    email: role === "user" ? cleanText(email, 254) : "",
+    folders: role === "user" && Array.isArray(folders) ? folders : undefined,
+    remoteAccess: role === "user" && remoteAccess === true,
   });
   return { ...state, pending };
 }
@@ -391,7 +420,8 @@ export function approveRequest(state, id, { token, tokenSalt, now }) {
   });
   const row = pending.find((item) => item.id === id && item.token === String(token));
   if (!row) return { ok: false, error: "That approval request is gone.", state };
-  const scope = row.verified === true ? "full" : "shares";
+  // A user join is always scope "user", even when the user password checked out.
+  const scope = grantScopeOf(row.role === "user" ? "user" : row.verified === true ? "full" : "shares", row.role);
   const granted = addGrant({ ...state, pending: pending.map((item) => (item === row ? { ...item, scope } : item)) }, {
     peerId: row.fromId || id,
     name: row.name,
@@ -399,6 +429,11 @@ export function approveRequest(state, id, { token, tokenSalt, now }) {
     tokenSalt,
     now,
     scope,
+    role: row.role,
+    memberKey: row.memberKey,
+    email: row.email,
+    folders: row.folders,
+    remoteAccess: row.remoteAccess === true,
     publicKey: row.publicKey,
   });
   return { ok: true, state: granted };
@@ -421,7 +456,7 @@ export function pollRequest(state, { id, secret }) {
   for (const row of state.pending || []) {
     if (row.id === id && row.token && secretsEqual(hashSecret(secret, row.salt), row.secretHash)) {
       token = row.token;
-      scope = row.scope === "full" ? "full" : "shares";
+      scope = grantScopeOf(row.scope, row.role);
       continue;
     }
     pending.push(row);
@@ -435,12 +470,24 @@ export function publicPairState(state) {
     codeActive: Boolean(state?.code) && state.code.failures < MAX_CODE_FAILURES,
     pending: (state?.pending || [])
       .filter((row) => !row.token)
-      .map((row) => ({ id: row.id, fromId: row.fromId, name: row.name, at: row.at, join: row.verified === true })),
+      .map((row) => ({
+        id: row.id,
+        fromId: row.fromId,
+        name: row.name,
+        at: row.at,
+        join: row.verified === true,
+        role: row.role === "user" ? "user" : "",
+        email: row.email || "",
+        memberKey: row.memberKey || "",
+      })),
     grants: Object.entries(state?.grants || {}).map(([id, grant]) => ({
       id,
       name: grant.name || "",
       createdAt: grant.createdAt || 0,
-      scope: grant.scope === "full" ? "full" : "shares",
+      scope: grantScopeOf(grant.scope, grant.role),
+      role: grant.role === "user" ? "user" : grantScopeOf(grant.scope, grant.role) === "full" ? "admin" : "",
+      email: grant.email || "",
+      memberKey: grant.memberKey || "",
     })),
   };
 }

@@ -21,11 +21,12 @@ import {
   revokeGrant,
   verifyPairToken,
 } from "./linked-machines.mjs";
-import { verifyJoinRequest } from "./linked-join.mjs";
+import { verifyJoinRequest, verifyUserJoinRequest } from "./linked-join.mjs";
 import { handleDav } from "./linked-dav.mjs";
 import { loadIdentity, loadLinkedTokens, loadPairState, loadShares, saveLinkedTokens, savePairState } from "./linked-store.mjs";
 import { acceptReciprocalOffer, applyForget } from "./linked-reciprocal.mjs";
-import { honorAttestation, publicPendingList, makeAttestation, spreadHonoredApproval, verifyAttestation, alreadyTrustedGrant, sponsoredJoinAllowed } from "./linked-sponsor.mjs";
+import { honorAttestation, publicPendingList, makeAttestation, spreadHonoredApproval, verifyAttestation, alreadyTrustedGrant, alreadyTrustedUserGrant, sponsoredJoinAllowed } from "./linked-sponsor.mjs";
+import { foldersForUserGrant, publicPeople, invitePerson, savePeopleGrants, removePerson, setUserJoinPassword, publishUserJoinWraps, ensureNetworkFolders, applyRemovedMember, setLocalMember, markDeviceApproved, loadUjk } from "./linked-members.mjs";
 import { loadDek } from "./linked-vault.mjs";
 import {
   formatCountdown,
@@ -126,6 +127,7 @@ export async function handleLinkedHttp({
       publicWrite: writeOk,
       fullAccess: typeof fullAccess === "function" ? await fullAccess() : fullAccess,
       serverMode,
+      foldersForGrant: (grant) => foldersForUserGrant(home, grant, identity?.machineId || ""),
     });
   }
   if (!pathname.startsWith("/api/link/")) return null;
@@ -174,11 +176,51 @@ export async function handleLinkedHttp({
     const secret = String(payload.secret || "");
     if (secret.length < 16) return json(400, { error: "The request secret is missing." });
     const fromId = String(payload.machineId || "");
-    // A join request carries the join password proof and a device-key signature. A bad one is
+    // A join request carries a password proof and a device-key signature. A bad one is
     // refused outright so the user is not asked to approve something that can never be trusted.
+    // The user-join path can only ever produce a user-role device, never an admin.
     let verified = false;
     let publicKey = "";
-    if (payload.proof || payload.signature) {
+    let userJoin = payload.role === "user" || payload.userJoin === true;
+    let memberKey = "";
+    let email = "";
+    let folders = null;
+    let remoteAccess = false;
+    if (userJoin) {
+      const checked = await verifyUserJoinRequest({
+        home,
+        peerId: fromId,
+        secret,
+        proof: String(payload.proof || ""),
+        signature: String(payload.signature || ""),
+        email: String(payload.email || ""),
+        memberKey: String(payload.memberKey || ""),
+        memberUid: String(payload.memberUid || ""),
+        publicKey: String(payload.publicKey || ""),
+        ujk: joinDeps.ujk,
+        dek: joinDeps.dek,
+        lookupMember: joinDeps.lookupMember,
+        hostId: joinDeps.hostId,
+      });
+      if (!checked.ok) {
+        const message = {
+          "bad-password": "The user join password did not match.",
+          "host-locked": "Unlock the machine list on this computer first.",
+          "host-unregistered": "This computer has not registered yet.",
+          "not-invited": "That account has not been invited, or the invite is not active.",
+          "revoked": "That person's access was removed.",
+          "no-device-key": "That machine has not registered a device key.",
+          "bad-device-key": "That machine's device key did not match the invited account.",
+        }[checked.reason] || "The user join request was refused.";
+        return json(403, { error: message, reason: checked.reason, role: "user" });
+      }
+      verified = true;
+      publicKey = checked.publicKey || "";
+      memberKey = checked.memberKey || "";
+      email = checked.email || "";
+      folders = checked.grants || null;
+      remoteAccess = checked.remoteAccess === true;
+    } else if (payload.proof || payload.signature) {
       const checked = await verifyJoinRequest({
         home,
         peerId: fromId,
@@ -209,11 +251,25 @@ export async function handleLinkedHttp({
       now,
       verified,
       publicKey,
+      role: userJoin ? "user" : "",
+      memberKey,
+      email,
+      folders,
+      remoteAccess,
     });
     const stored = (state.pending || [])[state.pending.length - 1];
     const identity = loadIdentity(home);
     let granted = false;
-    if (verified && stored?.id) {
+    if (verified && stored?.id && userJoin) {
+      const alreadyUser = alreadyTrustedUserGrant(state, fromId, publicKey);
+      if (alreadyUser) {
+        const approved = approveRequest(state, stored.id, { token: randomToken(), tokenSalt: randomSalt(), now });
+        if (approved.ok) {
+          state = approved.state;
+          granted = true;
+        }
+      }
+    } else if (verified && stored?.id) {
       const already = alreadyTrustedGrant(state, fromId, publicKey);
       const sponsored = already
         ? { ok: false }
@@ -233,7 +289,8 @@ export async function handleLinkedHttp({
       }
     }
     savePairState(home, state);
-    return json(200, { id: stored?.id || id, join: verified, granted });
+    if (userJoin && memberKey) ensureNetworkFolders(home, memberKey);
+    return json(200, { id: stored?.id || id, join: verified, granted, role: userJoin ? "user" : "admin" });
   }
 
   if (pathname === "/api/link/poll" && verb === "POST") {
@@ -250,6 +307,10 @@ export async function handleLinkedHttp({
     const token = pairTokenFrom(headers, payload);
     const paired = token && verifyPairToken(state, token);
     if (!loopback && !paired) return json(401, { error: "Pair this device with that computer first." });
+    const remoteGrant = token ? grantForToken(state, token) : null;
+    if (remoteGrant && (remoteGrant.scope === "user" || remoteGrant.role === "user") && remoteGrant.remoteAccess !== true) {
+      if (verb === "POST") return json(403, { error: "Remote access is not allowed for this account." });
+    }
     if (verb === "GET") {
       const current = file ? readRemoteAccessFile(file, now) : { enabled: false, offAt: null };
       const banner = remoteAccessBanner(current, now);
@@ -444,16 +505,78 @@ export async function handleLinkedHttp({
     return json(200, { ok: true, already: honored.already === true, joinerId: honored.joinerId || "" });
   }
 
+  const peopleAdmin = () => {
+    const loopback = isLoopbackAddress(knownPeer);
+    const trusted = grantForToken(state, pairTokenFrom(headers, payload));
+    return loopback || (trusted && trusted.scope === "full" && trusted.role !== "user");
+  };
+
+  if (pathname === "/api/link/people" && verb === "GET") {
+    if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can manage people." });
+    return json(200, publicPeople(home));
+  }
+
+  if (pathname === "/api/link/people/invite" && verb === "POST") {
+    if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can invite people." });
+    const result = await invitePerson(home, { email: String(payload.email || ""), provider: String(payload.provider || "") });
+    if (!result.ok) return json(400, { error: result.error || "Could not invite that person." });
+    if (result.member?.memberKey) ensureNetworkFolders(home, result.member.memberKey);
+    return json(200, result);
+  }
+
+  if (pathname === "/api/link/people/user-password" && verb === "POST") {
+    if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can set the user join password." });
+    const dek = loadDek(home);
+    const set = setUserJoinPassword(home, String(payload.password || ""), dek);
+    if (!set.ok) return json(400, { error: set.error });
+    const published = await publishUserJoinWraps(home, set.wraps).catch((err) => ({ ok: false, error: err?.message || "Could not save the user join password to the cloud." }));
+    if (!published.ok) return json(200, { ok: true, cloud: false, error: published.error, wraps: set.wraps });
+    return json(200, { ok: true, cloud: true });
+  }
+
+  if (pathname === "/api/link/people/grants" && verb === "POST") {
+    if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can change access." });
+    const memberKey = String(payload.memberKey || "");
+    const grants = Array.isArray(payload.grants) ? payload.grants : [];
+    const result = await savePeopleGrants(home, memberKey, grants);
+    if (!result.ok) return json(400, { error: result.error || "Could not save those grants." });
+    return json(200, result);
+  }
+
+  if (pathname === "/api/link/people/remove" && verb === "POST") {
+    if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can remove a person." });
+    const memberKey = String(payload.memberKey || "");
+    const keepFolder = payload.keepFolder !== false;
+    const result = await removePerson(home, memberKey, keepFolder);
+    if (!result.ok) return json(400, { error: result.error || "Could not remove that person." });
+    // Also drop any local pair grants for that person's devices.
+    const next = loadPairState(home);
+    let changed = next;
+    for (const [peerId, grant] of Object.entries(next?.grants || {})) {
+      if (grant?.memberKey === memberKey || grant?.role === "user" && grant?.memberKey === memberKey) {
+        const dropped = revokeGrant(changed, peerId);
+        if (dropped.ok) changed = dropped.state;
+      }
+    }
+    if (changed !== next) savePairState(home, changed);
+    return json(200, result);
+  }
+
   return json(404, { error: "Unknown link method." });
 }
 
 export function approveLocalRequest(home, id, now = Date.now()) {
   const state = loadPairState(home);
+  const pending = (state.pending || []).find((row) => row.id === id && !row.token);
   const token = randomToken();
   const result = approveRequest(state, id, { token, tokenSalt: randomSalt(), now });
   if (!result.ok) return result;
   savePairState(home, result.state);
-  return { ok: true };
+  if (pending?.role === "user" && pending.memberKey) {
+    ensureNetworkFolders(home, pending.memberKey);
+    if (pending.fromId) void markDeviceApproved(home, pending.fromId).catch(() => {});
+  }
+  return { ok: true, role: pending?.role === "user" ? "user" : "admin", scope: pending?.role === "user" ? "user" : pending?.verified ? "full" : "shares" };
 }
 
 export function denyLocalRequest(home, id) {

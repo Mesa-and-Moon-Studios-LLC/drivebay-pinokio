@@ -29,6 +29,19 @@ export const getLinkedStatus = createServerFn({ method: "GET" })
       ? await cloud.fetchVault(home).catch((err: Error) => ({ ok: false as const, wraps: [], locked: false, error: err?.message || "Could not reach the lock records." }))
       : null;
     const localPairs = machines.publicPairState(store.loadPairState(home));
+    const peopleMod = await import("./linked-members.mjs");
+    const cloudPeople = store.loadAccount(home)?.uid
+      ? await peopleMod.fetchPeople(home).catch(() => null)
+      : null;
+    const localPeople = peopleMod.publicPeople(home);
+    const people = {
+      userJoinSet: Boolean(cloudPeople?.userJoinSet || localPeople.userJoinSet),
+      members: Array.isArray(cloudPeople?.members) && cloudPeople.members.length ? cloudPeople.members : localPeople.members,
+      memberships: Array.isArray(cloudPeople?.memberships) ? cloudPeople.memberships : [],
+      deviceCount: cloudPeople?.deviceCount,
+      deviceLimit: cloudPeople?.deviceLimit,
+      role: "owner" as const,
+    };
     await renewPendingJoins(home).catch(() => {});
     void import("./linked-mesh.mjs").then((mesh) => mesh.meshTrustedPeers(home, { mount: mountSaved }).catch(() => {}));
     const sponsor = await import("./linked-sponsor.mjs");
@@ -70,6 +83,7 @@ export const getLinkedStatus = createServerFn({ method: "GET" })
         placeName: explorerStatus.placeName,
         needsAdmin: explorerStatus.needsAdmin === true,
       },
+      people,
     };
   });
 
@@ -224,7 +238,8 @@ export const approveLinkedRequest = createServerFn({ method: "POST" })
     const row = (state.pending || []).find((item: { id?: string }) => item.id === data.id);
     const result = http.approveLocalRequest(home, data.id);
     if (!result.ok) return { ok: false as const, message: result.error || "Could not approve." };
-    if (dek && self?.privateKey && self.machineId) {
+    const isUser = (row as { role?: string } | undefined)?.role === "user" || (result as { role?: string }).role === "user";
+    if (!isUser && dek && self?.privateKey && self.machineId) {
       const attestation = sponsor.makeAttestation({
         dek,
         privateKey: self.privateKey,
@@ -260,6 +275,70 @@ export const denyLinkedRequest = createServerFn({ method: "POST" })
     }
     const result = http.denyLocalRequest(home, data.id);
     return result.ok ? { ok: true as const } : { ok: false as const, message: result.error || "Could not deny." };
+  });
+
+export const inviteLinkedPerson = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ email: z.string().min(3).max(254), provider: z.string().max(32).optional() }))
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const result = await people.invitePerson(home, { email: data.email, provider: data.provider || "" });
+    if (result.ok && result.member?.memberKey) people.ensureNetworkFolders(home, result.member.memberKey);
+    return result.ok
+      ? { ok: true as const, member: result.member, already: result.already === true }
+      : { ok: false as const, message: result.error || "Could not invite that person." };
+  });
+
+export const setLinkedUserJoinPassword = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ password: z.string().min(8).max(200) }))
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const vault = await import("./linked-vault.mjs");
+    const set = people.setUserJoinPassword(home, data.password, vault.loadDek(home));
+    if (!set.ok) return { ok: false as const, message: set.error || "Could not set the user join password." };
+    const published = await people.publishUserJoinWraps(home, set.wraps).catch((err: Error) => ({ ok: false, error: err?.message }));
+    return { ok: true as const, cloud: published.ok === true, message: published.ok ? "" : (published as { error?: string }).error || "Saved on this computer. The cloud could not be reached." };
+  });
+
+export const saveLinkedPersonGrants = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      memberKey: z.string().min(4).max(64),
+      grants: z.array(
+        z.object({
+          machineId: z.string().min(1).max(64).optional(),
+          path: z.string().min(1).max(4000),
+          kind: z.enum(["shared", "private", "custom", "drive"]).optional(),
+          access: z.enum(["ro", "rw"]),
+          remoteAccess: z.boolean().optional(),
+          name: z.string().max(80).optional(),
+        }),
+      ),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const result = await people.savePeopleGrants(home, data.memberKey, data.grants);
+    return result.ok
+      ? { ok: true as const, grants: result.grants || data.grants }
+      : { ok: false as const, message: result.error || "Could not save those grants." };
+  });
+
+export const removeLinkedPerson = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ memberKey: z.string().min(4).max(64), keepFolder: z.boolean() }))
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const result = await people.removePerson(home, data.memberKey, data.keepFolder);
+    return result.ok
+      ? { ok: true as const, keepFolder: data.keepFolder }
+      : { ok: false as const, message: result.error || "Could not remove that person." };
   });
 
 export const revokeLinkedGrant = createServerFn({ method: "POST" })

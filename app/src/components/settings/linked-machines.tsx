@@ -12,11 +12,15 @@ import {
   disconnectLinkedMachine,
   finishLinkedMachine,
   getLinkedStatus,
+  inviteLinkedPerson,
   listLinkedMachines,
+  removeLinkedPerson,
   revokeLinkedGrant,
+  saveLinkedPersonGrants,
   saveLinkedShares,
   saveMesaSession,
   setLinkedExplorerVisible,
+  setLinkedUserJoinPassword,
   setMachineRemoteAccess,
   signOutMesa,
 } from "@/lib/files/linked-machines.functions";
@@ -40,6 +44,7 @@ const SIGNED_IN_KEY = "mesa-signed-in-at";
 export const SIGN_IN_SETUP_HINT = "Sign-in is not set up on this machine yet. Open Settings, Advanced, Sign-in setup.";
 
 type ShareRow = { path: string; access: "ro" | "rw"; name?: string };
+type PersonGrant = { machineId?: string; path: string; kind?: "shared" | "private" | "custom" | "drive"; access: "ro" | "rw"; remoteAccess?: boolean; name?: string };
 type MachineRow = {
   machineId: string;
   displayName: string;
@@ -66,8 +71,23 @@ type Status = {
   };
   shares: { hidden: boolean; directInternet: boolean; publicHost: string; folders: ShareRow[] };
   pairs: {
-    pending: { id: string; name: string; join?: boolean; fromId?: string; hostId?: string; hostName?: string }[];
-    grants: { id: string; name: string; createdAt: number; scope: "full" | "shares" }[];
+    pending: { id: string; name: string; join?: boolean; fromId?: string; hostId?: string; hostName?: string; role?: string; email?: string; memberKey?: string }[];
+    grants: { id: string; name: string; createdAt: number; scope: "full" | "shares" | "user"; role?: string; email?: string; memberKey?: string }[];
+  };
+  people?: {
+    userJoinSet?: boolean;
+    members?: {
+      memberKey: string;
+      email: string;
+      provider?: string;
+      status: string;
+      keepFolder?: boolean;
+      grants?: PersonGrant[];
+      devices?: { machineId: string; displayName: string; status: string }[];
+    }[];
+    memberships?: unknown[];
+    deviceCount?: number;
+    deviceLimit?: number;
   };
   links: {
     machineId: string;
@@ -565,6 +585,262 @@ export function ThisMachineSection() {
   );
 }
 
+
+type PeopleProps = {
+  people?: Status["people"];
+  signedIn: boolean;
+  vaultReady: boolean;
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  onDone: () => void;
+};
+
+function PeopleSection({ people, signedIn, vaultReady, busy, setBusy, onDone }: PeopleProps) {
+  const [email, setEmail] = useState("");
+  const [provider, setProvider] = useState("");
+  const [userPassword, setUserPassword] = useState("");
+  const [folderPath, setFolderPath] = useState<Record<string, string>>({});
+  const members = people?.members || [];
+
+  function run<T extends { ok: boolean; message?: string }>(work: Promise<T>, okMessage?: string) {
+    setBusy(true);
+    void work
+      .then((result) => {
+        if (!result.ok) toast.error(result.message || "That did not work.");
+        else if (okMessage) toast.success(okMessage);
+        onDone();
+      })
+      .finally(() => setBusy(false));
+  }
+
+  function currentGrants(member: NonNullable<NonNullable<PeopleProps["people"]>["members"]>[number]): PersonGrant[] {
+    if (member.grants && member.grants.length) return member.grants;
+    return [
+      { path: "shared", kind: "shared", access: "ro", machineId: "*" },
+      { path: "private", kind: "private", access: "rw", machineId: "*" },
+    ];
+  }
+
+  return (
+    <Sub title="People">
+      <p className="text-xs text-fg-muted">
+        Invite someone by their Google or Apple email. They sign in with that exact account, enter the user join
+        password, and still need your approval on a trusted device. They start with the Shared folder (read-only) and
+        their own folder (read and write). They cannot approve joins or invite anyone.
+      </p>
+      {!signedIn ? (
+        <p className="text-xs text-fg-muted">Sign in to invite people to this network.</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[12rem] flex-1 space-y-1">
+              <Label htmlFor="user-join-password">{people?.userJoinSet ? "Change user join password" : "Set a user join password"}</Label>
+              <Input
+                id="user-join-password"
+                type="password"
+                autoComplete="new-password"
+                value={userPassword}
+                placeholder="At least 8 characters"
+                onChange={(event) => setUserPassword(event.target.value)}
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || userPassword.length < 8 || !vaultReady}
+              onClick={() => {
+                const password = userPassword;
+                setUserPassword("");
+                run(setLinkedUserJoinPassword({ data: { password } }), "User join password saved.");
+              }}
+            >
+              Save
+            </Button>
+          </div>
+          {!vaultReady ? (
+            <p className="text-xs text-fg-muted">Unlock or set the admin join password first, then set the user join password.</p>
+          ) : people?.userJoinSet ? (
+            <p className="text-xs text-fg-muted">A user join password is set. It is separate from your admin join password.</p>
+          ) : (
+            <p className="text-xs text-fg-muted">Set a user join password before invited people can join.</p>
+          )}
+
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[12rem] flex-1 space-y-1">
+              <Label htmlFor="invite-email">Invite by email</Label>
+              <Input
+                id="invite-email"
+                type="email"
+                value={email}
+                placeholder="friend@gmail.com"
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </div>
+            <select
+              className="rounded-md border border-border bg-bg px-2 py-1 text-xs"
+              value={provider}
+              onChange={(event) => setProvider(event.target.value)}
+              aria-label="Required sign-in"
+            >
+              <option value="">Google or Apple</option>
+              <option value="google.com">Google only</option>
+              <option value="apple.com">Apple only</option>
+            </select>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || !email.trim()}
+              onClick={() => {
+                const next = email.trim();
+                setEmail("");
+                run(inviteLinkedPerson({ data: { email: next, provider } }), `Invited ${next}.`);
+              }}
+            >
+              Invite
+            </Button>
+          </div>
+
+          {people?.deviceLimit ? (
+            <p className="text-xs text-fg-muted">
+              {people.deviceCount ?? 0} of {people.deviceLimit} devices on this plan, including invited users.
+            </p>
+          ) : null}
+
+          {members.length === 0 ? (
+            <p className="text-xs text-fg-muted">No one has been invited yet.</p>
+          ) : (
+            members.map((member) => {
+              const grants = currentGrants(member);
+              const shared = grants.find((row) => row.kind === "shared" || row.path === "shared");
+              const remote = grants.some((row) => row.remoteAccess);
+              const extras = grants.filter((row) => row.kind !== "shared" && row.kind !== "private" && row.path !== "shared" && row.path !== "private");
+              return (
+                <div key={member.memberKey} className="space-y-2 border-t border-border pt-2">
+                  <p className="text-sm text-fg">
+                    {member.email}{" "}
+                    <span className="text-xs text-fg-muted">
+                      {member.status}
+                      {member.provider ? ` · ${member.provider === "apple.com" ? "Apple" : member.provider === "google.com" ? "Google" : member.provider}` : ""}
+                      {member.devices?.length ? ` · ${member.devices.length} device${member.devices.length === 1 ? "" : "s"}` : ""}
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted">
+                    <label className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        className="accent-current"
+                        checked={shared?.access === "rw"}
+                        disabled={busy || member.status === "revoked"}
+                        onChange={(event) => {
+                          const next = grants.map((row) =>
+                            row.kind === "shared" || row.path === "shared"
+                              ? { ...row, access: event.target.checked ? ("rw" as const) : ("ro" as const) }
+                              : row,
+                          );
+                          run(saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: next } }));
+                        }}
+                      />
+                      Write to Shared
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        className="accent-current"
+                        checked={remote}
+                        disabled={busy || member.status === "revoked"}
+                        onChange={(event) => {
+                          const next = grants.map((row) => ({ ...row, remoteAccess: event.target.checked }));
+                          run(saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: next } }));
+                        }}
+                      />
+                      Remote access
+                    </label>
+                  </div>
+                  {extras.map((row) => (
+                    <div key={`${row.machineId || "*"}:${row.path}`} className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="min-w-0 flex-1 text-fg-muted">{row.name || row.path}</span>
+                      <select
+                        className="rounded-md border border-border bg-bg px-2 py-1 text-xs"
+                        value={row.access}
+                        disabled={busy}
+                        onChange={(event) => {
+                          const access: PersonGrant["access"] = event.target.value === "rw" ? "rw" : "ro";
+                          const next: PersonGrant[] = grants.map((item) => (item.path === row.path && item.machineId === row.machineId ? { ...item, access } : item));
+                          run(saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: next } }));
+                        }}
+                      >
+                        <option value="ro">Read-only</option>
+                        <option value="rw">Read and write</option>
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          const next = grants.filter((item) => !(item.path === row.path && item.machineId === row.machineId));
+                          run(saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: next } }));
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap gap-2">
+                    <Input
+                      value={folderPath[member.memberKey] || ""}
+                      placeholder="Grant another folder or drive"
+                      onChange={(event) => setFolderPath((prev) => ({ ...prev, [member.memberKey]: event.target.value }))}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || !(folderPath[member.memberKey] || "").trim()}
+                      onClick={() => {
+                        const path = (folderPath[member.memberKey] || "").trim();
+                        setFolderPath((prev) => ({ ...prev, [member.memberKey]: "" }));
+                        const next = [...grants, { path, kind: "custom" as const, access: "ro" as const, machineId: "*" }];
+                        run(saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: next } }), "Added a read-only folder. You can turn on write access.");
+                      }}
+                    >
+                      Grant read-only
+                    </Button>
+                  </div>
+                  {member.status !== "revoked" ? (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => run(removeLinkedPerson({ data: { memberKey: member.memberKey, keepFolder: true } }), "Removed. Their folder was kept.")}
+                      >
+                        Remove, keep folder
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => run(removeLinkedPerson({ data: { memberKey: member.memberKey, keepFolder: false } }), "Removed, and their folder was deleted.")}
+                      >
+                        Remove and delete folder
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-fg-muted">Access revoked{member.keepFolder === false ? ", folder deleted" : ", folder kept"}.</p>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </>
+      )}
+    </Sub>
+  );
+}
+
 function PendingJoinList({ pending, onDone }: { pending: NonNullable<Status["pairs"]>["pending"]; onDone: () => void }) {
   return (
     <>
@@ -573,9 +849,11 @@ function PendingJoinList({ pending, onDone }: { pending: NonNullable<Status["pai
           <span className="min-w-0 flex-1 text-xs">
             <span className="text-sm text-fg">{row.name || "A machine"}</span> wants to join
             {row.hostName && row.hostName !== "this machine" ? ` on ${row.hostName}` : ""}.{" "}
-            {row.join
-              ? "Its join password and device key checked out."
-              : "It did not send the join password, so it would only see your shared folders."}
+            {row.role === "user"
+              ? `${row.email ? `${row.email} ` : ""}wants to join as a user.${row.join ? " The user join password and invited account checked out." : ""} They will only see the Shared folder, their private folder, and anything you grant.`
+              : row.join
+                ? "Its join password and device key checked out."
+                : "It did not send the join password, so it would only see your shared folders."}
           </span>
           <Button
             type="button"
@@ -612,7 +890,7 @@ export function JoinRequestsBanner() {
   return (
     <div className="rounded-md border-2 border-fg bg-bg-elevated p-4" data-testid="join-request-banner">
       <p className="text-sm font-medium text-fg">Join requests</p>
-      <p className="mb-3 text-xs text-fg-muted">A machine on your login is waiting. Approve it here, or deny it.</p>
+      <p className="mb-3 text-xs text-fg-muted">A machine is waiting to join. Approve it here, or deny it. Invited users only get the folders you grant them.</p>
       <div className="space-y-2">
         <PendingJoinList pending={pending} onDone={() => void refresh()} />
       </div>
@@ -632,11 +910,14 @@ export function MyMachinesSection() {
   return (
     <Card>
       <p className="text-xs text-fg-muted">
-        Your machines on the same login see each other&apos;s whole drives. A new machine must know your join password,
-        and a machine you already trust must approve it. A stolen login alone cannot do either.
+        Your machines on the same login see each other&apos;s whole drives. A new machine must know your admin join password,
+        and a machine you already trust must approve it. Invited people use a separate user join password and start with
+        read-only access to the Shared folder plus their own private folder.
       </p>
 
       <VaultLock vault={status?.vault} config={status?.config} signedIn={signedIn} onDone={() => void refresh()} />
+
+      <PeopleSection people={status?.people} signedIn={signedIn} vaultReady={vaultReady} busy={busy} setBusy={setBusy} onDone={() => void refresh()} />
 
       {pending.length ? (
         <Sub title="Join requests">

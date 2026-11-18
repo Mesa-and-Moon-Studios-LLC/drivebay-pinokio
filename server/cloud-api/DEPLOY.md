@@ -52,3 +52,8 @@ There is no upload URL and no WebDAV proxy here. File traffic stays on Tailscale
 Upload the updated PHP, then run `php migrate-33800.php` from the `drivebay` folder on the host, once, from SSH or a cron terminal (not a browser). It adds `envelope_version`, `ciphertext`, and `nonce` on `drivebay_machines` and creates `drivebay_key_wraps`. Existing plaintext rows stay until each person locks their list on a device. Do not deploy until the owner OKs it.
 
 The Firebase passkey page is `firebase-hosting/public/drivebay-passkey.html`. Deploy hosting only after the sign-in page is approved. `.well-known/assetlinks.json` currently lists the box debug-key SHA-256 (for the test-debugkey APK). Add the Play upload-key SHA-256 before a production deploy, or Play-signed phones cannot use passkeys on this domain.
+
+
+## 6. 3.38.15 invited users
+
+Upload the updated PHP (including `api/members.php` and `lib/members.php`), then run `php migrate-33815.php` from the `drivebay` folder on the host, once, from SSH or a cron terminal (not a browser). It is safe to run more than once. The schema is also created automatically on the next request to `members.php` or `machines.php`. Existing accounts are unchanged until the owner invites someone.

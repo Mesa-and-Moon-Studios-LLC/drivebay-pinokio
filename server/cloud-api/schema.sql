@@ -37,3 +37,6 @@ CREATE TABLE IF NOT EXISTS drivebay_key_wraps (
 
 -- SQLite (default on the live host) creates these tables automatically
 -- on first request or when migrate-33800.php is run. See lib/bootstrap.php.
+
+-- Invited users (3.38.15). See migrate-33815.sql.
+-- Tables are created by drivebay_init_members_schema().

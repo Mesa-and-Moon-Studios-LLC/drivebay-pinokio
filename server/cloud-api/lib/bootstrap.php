@@ -121,6 +121,8 @@ function drivebay_init_schema(PDO $pdo) {
         if (empty($cols['nonce'])) {
             $pdo->exec("ALTER TABLE drivebay_machines ADD COLUMN nonce TEXT NOT NULL DEFAULT ''");
         }
+        require_once __DIR__ . '/members.php';
+        drivebay_init_members_schema($pdo);
         return;
     }
     $pdo->exec(
@@ -138,6 +140,8 @@ function drivebay_init_schema(PDO $pdo) {
           PRIMARY KEY (uid, wrap_id)
         )"
     );
+    require_once __DIR__ . '/members.php';
+    drivebay_init_members_schema($pdo);
 }
 
 function drivebay_pdo() {

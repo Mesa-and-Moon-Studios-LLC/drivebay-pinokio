@@ -390,3 +390,43 @@ export function verifyJoinSignature(publicKeyB64, parts, signature) {
     return false;
   }
 }
+
+/**
+ * User-join proof. Uses a separate user join key (UJK) and a distinct HMAC
+ * context so a user password can never satisfy an admin join, even if the
+ * raw key bytes were somehow reused.
+ */
+export function userJoinKey(ujk) {
+  return Buffer.from(
+    crypto.hkdfSync("sha256", Buffer.from(ujk), Buffer.from("drivebay-user-join"), Buffer.from("drivebay-user-join-v1"), 32),
+  );
+}
+
+export function userJoinMessage({ hostId, peerId, secret }) {
+  return Buffer.from(`drivebay-user-join-v1\0${hostId}\0${peerId}\0${secret}`, "utf8");
+}
+
+export function userJoinProof(ujk, parts) {
+  return crypto.createHmac("sha256", userJoinKey(ujk)).update(userJoinMessage(parts)).digest("base64");
+}
+
+export function verifyUserJoinProof(ujk, parts, proof) {
+  if (!ujk || !proof) return false;
+  const want = Buffer.from(userJoinProof(ujk, parts));
+  const got = Buffer.from(String(proof));
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
+}
+
+export function signUserJoin(privateKeyB64, parts) {
+  const key = crypto.createPrivateKey({ key: Buffer.from(privateKeyB64, "base64"), format: "der", type: "pkcs8" });
+  return crypto.sign(null, userJoinMessage(parts), key).toString("base64");
+}
+
+export function verifyUserJoinSignature(publicKeyB64, parts, signature) {
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(String(publicKeyB64), "base64"), format: "der", type: "spki" });
+    return crypto.verify(null, userJoinMessage(parts), key, Buffer.from(String(signature), "base64"));
+  } catch {
+    return false;
+  }
+}

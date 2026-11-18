@@ -226,6 +226,7 @@ export function handleDav({
   fullAccess = null,
   serverMode = false,
   trusted = false,
+  foldersForGrant = null,
 }) {
   const verb = String(method || "GET").toUpperCase();
   const allow = "OPTIONS, PROPFIND, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, LOCK, UNLOCK";
@@ -250,12 +251,20 @@ export function handleDav({
   // drive this machine shows locally. It is checked here on every request, against the
   // grant behind this token, and only for Tailscale or LAN peers. Everyone else gets the shared list.
   const grant = trusted ? { scope: "full" } : grantForToken(pairState, parseBasic(headerMap.authorization)?.password || "");
-  const full = grant?.scope === "full" && (remoteIsPrivate || trusted) && fullAccess && Array.isArray(fullAccess.roots) && fullAccess.roots.length
-    ? fullAccess
-    : null;
-  const normalized = full
-    ? normalizeShares({ folders: full.roots.map((root) => ({ path: root.path, name: root.name, access: "rw" })) })
-    : normalizeShares(shares);
+  // Invited users never receive whole-drive access, even on Tailscale or LAN.
+  let full = null;
+  let normalized;
+  if (grant?.scope === "user" || grant?.role === "user") {
+    const resolved = typeof foldersForGrant === "function" ? foldersForGrant(grant) : { folders: grant.folders || [] };
+    normalized = normalizeShares({ folders: resolved?.folders || [] });
+  } else {
+    full = grant?.scope === "full" && (remoteIsPrivate || trusted) && fullAccess && Array.isArray(fullAccess.roots) && fullAccess.roots.length
+      ? fullAccess
+      : null;
+    normalized = full
+      ? normalizeShares({ folders: full.roots.map((root) => ({ path: root.path, name: root.name, access: "rw" })) })
+      : normalizeShares(shares);
+  }
   const policy = full?.policy || {};
   const parts = davParts(urlPath, prefix);
   if (!parts) return text(400, "Bad path");

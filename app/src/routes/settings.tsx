@@ -541,7 +541,7 @@ function SettingsPage() {
         </section>
         </SettingsGroup>
 
-        <SettingsGroup id="my-machines" title="My devices" hint="Machines on your own Mesa and Moon login. Trusted ones see each other's whole drives.">
+        <SettingsGroup id="my-machines" title="My devices" hint="Machines on your own Mesa and Moon login, and people you invite. Trusted admin devices see each other's whole drives. Invited users only see the folders you grant.">
           <MyMachinesSection />
 
           <PhoneDriveMount />
