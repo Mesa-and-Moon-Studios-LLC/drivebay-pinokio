@@ -31,6 +31,10 @@ const HOP = new Set([
   "host",
 ]);
 
+export const PROXY_IDLE_TIMEOUT_MS = 25_000;
+const proxyHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 12, timeout: PROXY_IDLE_TIMEOUT_MS });
+const proxyHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 12, timeout: PROXY_IDLE_TIMEOUT_MS });
+
 /** @type {Map<string, { server: import("node:http").Server, port: number, state: object, localUrl: string }>} */
 const proxies = new Map();
 let refreshTimer = null;
@@ -169,7 +173,7 @@ export function mappingMatches(remote, localUrl) {
   return text.toLowerCase().includes(`\\${leaf.toLowerCase()}`);
 }
 
-function runCommand(file, args, { input } = {}) {
+function runCommand(file, args, { input, timeoutMs } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -180,11 +184,23 @@ function runCommand(file, args, { input } = {}) {
     }
     let output = "";
     let settled = false;
+    let timer = null;
     const finish = (code, extra) => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       resolve({ code, output: `${output}${extra || ""}`.trim() });
     };
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          /* already stopped */
+        }
+        finish(124, "timed out");
+      }, timeoutMs);
+    }
     child.stdout?.on("data", (chunk) => {
       output += chunk.toString();
     });
@@ -199,7 +215,7 @@ function runCommand(file, args, { input } = {}) {
   });
 }
 
-export function createMountProxy({ targetUrl, token, getTarget, getToken, localUrl }) {
+export function createMountProxy({ targetUrl, token, getTarget, getToken, localUrl, timeoutMs }) {
   const state = { targetUrl: String(targetUrl || ""), token: String(token || ""), localUrl: String(localUrl || "") };
   const server = http.createServer((req, res) => {
     if (!isLoopbackAddress(req.socket.remoteAddress)) {
@@ -236,8 +252,14 @@ export function createMountProxy({ targetUrl, token, getTarget, getToken, localU
         path: `${dest.pathname}${dest.search}`,
         method: req.method,
         headers,
+        agent: dest.protocol === "https:" ? proxyHttpsAgent : proxyHttpAgent,
+        // Socket idle timeout. It also covers a peer that accepts the connection but never answers.
+        timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : PROXY_IDLE_TIMEOUT_MS,
       },
       (proxyRes) => {
+        proxyRes.on("error", () => {
+          if (!res.writableEnded) res.destroy();
+        });
         const out = { ...proxyRes.headers };
         const ctype = String(out["content-type"] || "");
         const rewrite = /xml|text/i.test(ctype);
@@ -260,13 +282,26 @@ export function createMountProxy({ targetUrl, token, getTarget, getToken, localU
         });
       },
     );
-    proxyReq.on("error", () => {
-      if (!res.headersSent) res.writeHead(503, { "Content-Type": "text/plain" });
+    proxyReq.on("timeout", () => {
+      // A peer that stopped answering must not hold this request (or Windows WebClient) open forever.
+      proxyReq.destroy(new Error("upstream timeout"));
+    });
+    proxyReq.on("error", (err) => {
+      if (!res.headersSent) {
+        res.writeHead(/timeout/i.test(String(err?.message)) ? 504 : 503, { "Content-Type": "text/plain" });
+      }
       if (!res.writableEnded) res.end("That machine is not reachable right now.");
     });
+    // The client (WebClient / Finder) gave up: stop talking to the peer.
+    res.on("close", () => {
+      if (!res.writableEnded) proxyReq.destroy();
+    });
+    req.on("error", () => proxyReq.destroy());
     req.pipe(proxyReq);
   });
   server.drivebayState = state;
+  server.headersTimeout = 30_000;
+  server.requestTimeout = 0;
   return server;
 }
 
@@ -444,6 +479,11 @@ function linuxMountPoint(label, home) {
   return path.join(home || realUserHome(), "Drivebay", name);
 }
 
+/**
+ * Do not call this on a Drivebay mount. A mount's loopback proxy lives in this same
+ * process, so a synchronous stat of the mount waits for a server that is waiting for the
+ * stat. Use isPathMountedAsync / ownMountTargets for anything that may be a mount.
+ */
 export function isPathMounted(mountPoint) {
   if (!mountPoint) return false;
   try {
@@ -454,6 +494,81 @@ export function isPathMounted(mountPoint) {
   } catch {
     return false;
   }
+}
+
+function decodeMountField(text) {
+  return String(text).replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+}
+
+/** Rows of { source, point } from the OS mount table. Reads the table only; never stats a mount. */
+export async function readUnixMountTable(platform = process.platform) {
+  const rows = [];
+  try {
+    if (platform === "linux") {
+      const text = await fs.promises.readFile("/proc/self/mounts", "utf8");
+      for (const line of text.split("\n")) {
+        const parts = line.split(" ");
+        if (parts.length >= 2) rows.push({ source: decodeMountField(parts[0]), point: decodeMountField(parts[1]) });
+      }
+      return rows;
+    }
+    const result = await runCommand(platform === "darwin" ? "/sbin/mount" : "mount", [], { timeoutMs: 8000 });
+    for (const line of result.output.split(/\r?\n/)) {
+      const match = line.match(/^(.+?) on (.+) \(([^)]*)\)\s*$/);
+      if (match) rows.push({ source: match[1], point: match[2] });
+    }
+  } catch {
+    /* an unreadable table means "nothing known to be mounted" */
+  }
+  return rows;
+}
+
+const LOOPBACK_SOURCE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i;
+let ownMountCache = { at: 0, value: null };
+
+/**
+ * Drives and folders that are Drivebay's own loopback WebDAV mounts of other machines.
+ * Their data is served by this same process, so the server must never touch them synchronously.
+ */
+export async function ownMountTargets({ platform = process.platform, maxAgeMs = 3000 } = {}) {
+  if (ownMountCache.value && Date.now() - ownMountCache.at < maxAgeMs) return ownMountCache.value;
+  const letters = new Set();
+  const points = new Set();
+  try {
+    if (platform === "win32") {
+      const result = await runCommand("net", ["use"], { timeoutMs: 8000 });
+      for (const row of parseNetUseRows(result.output)) {
+        if (/127\.0\.0\.1@|localhost@/i.test(row.remote)) letters.add(row.letter);
+      }
+    } else {
+      for (const row of await readUnixMountTable(platform)) {
+        if (LOOPBACK_SOURCE.test(row.source)) points.add(row.point);
+      }
+    }
+  } catch {
+    /* keep whatever was found */
+  }
+  const value = { letters, points };
+  ownMountCache = { at: Date.now(), value };
+  return value;
+}
+
+export function isOwnMountPath(target, mounts) {
+  const text = String(target || "");
+  if (!text || !mounts) return false;
+  const drive = text.match(/^([A-Za-z]):/);
+  if (drive) return mounts.letters.has(drive[1].toUpperCase());
+  for (const point of mounts.points) {
+    if (text === point || text.startsWith(point.endsWith("/") ? point : `${point}/`)) return true;
+  }
+  return false;
+}
+
+export async function isPathMountedAsync(mountPoint) {
+  if (!mountPoint) return false;
+  const rows = await readUnixMountTable();
+  const want = path.resolve(mountPoint);
+  return rows.some((row) => row.point === want || row.point === mountPoint);
 }
 
 function mountWebdavBin() {
@@ -472,11 +587,11 @@ async function runGuiCommand(file, args) {
 }
 
 export async function listWindowsMappings() {
-  const result = await runCommand("net", ["use"]);
+  const result = await runCommand("net", ["use"], { timeoutMs: 10_000 });
   return parseNetUseRows(result.output);
 }
 
-export function isLocalMountPresent({ platform = process.platform, letter, mountPoint, localUrl, mappings }) {
+export function isLocalMountPresent({ platform = process.platform, letter, mountPoint, localUrl, mappings, mountedPoints }) {
   if (platform === "win32") {
     const rows = mappings || [];
     const want = String(letter || "").toUpperCase().replace(":", "").slice(0, 1);
@@ -484,6 +599,7 @@ export function isLocalMountPresent({ platform = process.platform, letter, mount
     if (!row) return false;
     return mappingMatches(row.remote, localUrl);
   }
+  if (mountedPoints) return Boolean(mountPoint) && mountedPoints.has(path.resolve(mountPoint));
   return isPathMounted(mountPoint);
 }
 
@@ -531,7 +647,7 @@ async function mountWindows(letter, localUrl, label) {
 }
 
 async function mountOneWebdav(localUrl, label, mountPoint) {
-  fs.mkdirSync(mountPoint, { recursive: true });
+  await fs.promises.mkdir(mountPoint, { recursive: true });
   const file = mountWebdavBin();
   const args = ["-s", "-v", String(label), String(localUrl), String(mountPoint)];
   const result = await runGuiCommand(file, args);
@@ -541,9 +657,9 @@ async function mountOneWebdav(localUrl, label, mountPoint) {
 async function mountDarwin(localUrl, label) {
   const volumes = darwinMountPoint(label);
   try {
-    fs.mkdirSync(volumes, { recursive: true });
+    await fs.promises.mkdir(volumes, { recursive: true });
     const result = await mountOneWebdav(localUrl, label, volumes);
-    if (result.code === 0 && isPathMounted(volumes)) return result;
+    if (result.code === 0 && (await isPathMountedAsync(volumes))) return result;
   } catch {
     /* /Volumes is often not writable; use a folder in the user home instead. */
   }
@@ -558,7 +674,7 @@ export async function occupiedWindowsLetters(platform = process.platform) {
     "-NoProfile",
     "-Command",
     "Get-CimInstance Win32_LogicalDisk | ForEach-Object { $_.DeviceID + ' ' + $_.DriveType + ' ' + $_.ProviderName }",
-  ]);
+  ], { timeoutMs: 20_000 });
   const used = new Set();
   for (const line of String(result.output || "").split(/\r?\n/)) {
     const match = line.trim().match(/^([A-Za-z]):\s+(\d+)(?:\s+(.*))?$/);
@@ -645,7 +761,7 @@ export async function mountLinkedMachine(home, machineId, { token, machine = {},
   }
 
   if (platform === "darwin") {
-    if (isPathMounted(next.mountPoint)) {
+    if (await isPathMountedAsync(next.mountPoint)) {
       return { ok: true, message: `Mounted ${label} in Finder.`, display: label, mountPoint: next.mountPoint, scope: next.scope };
     }
     const result = await mountDarwin(entry.localUrl, label);
@@ -809,6 +925,7 @@ export async function publicExplorerStatus(home, platform = process.platform) {
   const mappings = platform === "win32" ? await listWindowsMappings().catch(() => []) : [];
   const web = platform === "win32" ? await queryWebClient().catch(() => ({ needsAdmin: false })) : { needsAdmin: false };
   const links = {};
+  const mountedPoints = platform === "win32" ? null : new Set((await readUnixMountTable(platform)).map((row) => row.point));
   for (const [machineId, row] of Object.entries(records)) {
     const localUrl = row.localUrl || (row.proxyPort ? localMountUrl(row.proxyPort, row.url) : "");
     const mounted = isLocalMountPresent({
@@ -817,6 +934,7 @@ export async function publicExplorerStatus(home, platform = process.platform) {
       mountPoint: row.mountPoint,
       localUrl,
       mappings,
+      mountedPoints,
     });
     links[machineId] = {
       showInExplorer: showInExplorerEnabled(row),

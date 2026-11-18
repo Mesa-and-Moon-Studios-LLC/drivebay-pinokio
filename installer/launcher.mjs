@@ -7,6 +7,7 @@
  * sign-up API and then deletes the file. It does not disable auth.
  */
 import { spawn, execFile } from "node:child_process";
+import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -296,6 +297,14 @@ async function noteDesktopUpdate(home) {
 
 async function main() {
   const home = defaultHome();
+  // --stop is used by the installer before it replaces program files.
+  // Do not refresh update-status here: that would stamp the old version and
+  // the new process would keep it for 12 hours.
+  if (process.argv.includes("--stop")) {
+    await stop(home);
+    return;
+  }
+
   void noteDesktopUpdate(home);
 
   if (process.argv[2] === "reset-password") {
@@ -317,11 +326,6 @@ async function main() {
 
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(home, "data"), { recursive: true });
-
-  if (process.argv.includes("--stop")) {
-    await stop(home);
-    return;
-  }
 
   let config;
   try {
@@ -395,20 +399,72 @@ async function main() {
       VITE_AUTH_ENABLED: "true",
   };
   delete serverEnv.DRIVEBAY_PINOKIO;
-  const child = spawn(process.execPath, [serverEntry], {
-    cwd: appDir(),
-    windowsHide: true,
-    stdio: ["ignore", logFd, logFd],
-    env: serverEnv,
-  });
+  // The server runs under this launcher. If it dies on its own, or stops answering,
+  // the launcher starts it again so the PC does not stay dark until someone opens the tray.
+  let child = null;
+  let stopping = false;
+  let watchdogKill = false;
+  let healthFails = 0;
+  let upSince = 0;
+  const restartTimes = [];
 
-  const shutdown = (code) => {
+  const removePid = () => {
     try {
       fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
     } catch {
       /* ignore */
     }
-    if (child.exitCode !== null || child.signalCode !== null) process.exit(code);
+  };
+
+  const startChild = () => {
+    watchdogKill = false;
+    healthFails = 0;
+    // Give a fresh server 90 seconds to start before the watchdog judges it.
+    upSince = Date.now() + 90_000;
+    const spawned = spawn(process.execPath, [serverEntry], {
+      cwd: appDir(),
+      windowsHide: true,
+      stdio: ["ignore", logFd, logFd],
+      env: serverEnv,
+    });
+    child = spawned;
+    spawned.on("exit", (code, signal) => onChildExit(spawned, code, signal));
+    spawned.on("error", (err) => log(home, `Could not start the Drivebay server: ${err.message}`));
+    return spawned;
+  };
+
+  const onChildExit = (exited, code, signal) => {
+    if (exited !== child) return;
+    log(home, `Drivebay server exited (${code ?? signal ?? 0}).`);
+    // A clean exit (0) is a deliberate stop or "restart Drivebay" from Settings. Anything else is a crash or a kill.
+    const crashed = !stopping && (watchdogKill || (code != null && code !== 0) || (code == null && signal));
+    if (!crashed) {
+      removePid();
+      process.exit(code == null ? 0 : code);
+      return;
+    }
+    const now = Date.now();
+    while (restartTimes.length && now - restartTimes[0] > 10 * 60_000) restartTimes.shift();
+    if (restartTimes.length >= 6) {
+      log(home, "Drivebay server keeps stopping (6 times in 10 minutes). Not restarting it again.");
+      removePid();
+      process.exit(code || 1);
+      return;
+    }
+    restartTimes.push(now);
+    const delay = Math.min(15_000, 1_000 * restartTimes.length);
+    log(home, `Restarting the Drivebay server in ${Math.round(delay / 1000)} seconds.`);
+    setTimeout(() => {
+      if (stopping) return;
+      startChild();
+      log(home, `Drivebay server restarted on port ${port}.`);
+    }, delay);
+  };
+
+  const shutdown = (code) => {
+    stopping = true;
+    removePid();
+    if (!child || child.exitCode !== null || child.signalCode !== null) process.exit(code);
     // The server closes its port on SIGTERM but can keep running. Kill it after 5 seconds.
     const force = setTimeout(() => {
       try {
@@ -429,15 +485,40 @@ async function main() {
   };
   process.on("SIGTERM", () => shutdown(0));
   process.on("SIGINT", () => shutdown(0));
-  child.on("exit", (code) => {
-    log(home, `Drivebay server exited (${code ?? 0}).`);
-    try {
-      fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
-    } catch {
-      /* ignore */
+  startChild();
+
+  // Watchdog: a server that holds its port but never answers is killed and restarted.
+  const probeServer = () =>
+    new Promise((resolve) => {
+      const req = http.get(`${origin}/login`, { timeout: 10_000, agent: false }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode > 0 && res.statusCode < 500));
+        res.on("error", () => resolve(false));
+      });
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.on("error", () => resolve(false));
+    });
+  const watchdog = setInterval(async () => {
+    if (stopping || !child || !upSince || Date.now() < upSince) return;
+    if (await probeServer()) {
+      healthFails = 0;
+      return;
     }
-    process.exit(code == null ? 0 : code);
-  });
+    healthFails += 1;
+    if (healthFails < 4) return;
+    log(home, `Drivebay server stopped answering (${healthFails} failed checks). Restarting it.`);
+    healthFails = 0;
+    watchdogKill = true;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* already stopped */
+    }
+  }, 15_000);
+  watchdog.unref?.();
 
   log(home, `Starting Drivebay on port ${port} (${config.mode}).`);
   if (config.mode === "tailscale") {
@@ -459,6 +540,7 @@ async function main() {
     alertUser(home, "Drivebay did not start. Open drivebay.log in the Drivebay data folder.");
     shutdown(1);
   }
+  upSince = Date.now();
   await ensureAccount(home, origin);
   // This PC opens settings. Other devices still use the shared address for the file browser.
   openBrowser(`${origin}/settings`);

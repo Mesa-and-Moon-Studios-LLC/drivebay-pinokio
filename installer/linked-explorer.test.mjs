@@ -164,3 +164,50 @@ test("blocked local volume letters are not chosen for a mount", () => {
   const next = lib.resolvedLetter({ "machine-mac-1": { letter: "P" }, "machine-phone-1": { letter: "Z" } }, "machine-phone-1", "Z", ["C", "D", "G", "X", "Z"]);
   assert.equal(next, "Q");
 });
+
+test("the mount proxy answers 504 when the peer accepts but never replies, and frees the socket", async () => {
+  const sockets = new Set();
+  const silent = http.createServer(() => {
+    /* accept the request and never answer, like a frozen peer */
+  });
+  silent.on("connection", (socket) => sockets.add(socket));
+  let proxy;
+  try {
+    await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const targetUrl = `http://127.0.0.1:${silent.address().port}/`;
+    proxy = lib.createMountProxy({ targetUrl, token: "db_x", localUrl: "http://127.0.0.1:9/", timeoutMs: 300 });
+    await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const started = Date.now();
+    const response = await fetch(`http://127.0.0.1:${proxy.address().port}/`, { method: "PROPFIND" });
+    assert.equal(response.status, 504);
+    assert.ok(Date.now() - started < 3000);
+  } finally {
+    if (proxy) await new Promise((resolve) => proxy.close(resolve));
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => silent.close(resolve));
+  }
+});
+
+test("own loopback mounts are recognised by drive letter and by folder", () => {
+  const mounts = { letters: new Set(["P", "Q"]), points: new Set(["/Users/a/Drivebay/Phone", "/tmp/mac"]) };
+  assert.equal(lib.isOwnMountPath("P:\\", mounts), true);
+  assert.equal(lib.isOwnMountPath("q:\\docs", mounts), true);
+  assert.equal(lib.isOwnMountPath("Z:\\", mounts), false);
+  assert.equal(lib.isOwnMountPath("/Users/a/Drivebay/Phone/DCIM", mounts), true);
+  assert.equal(lib.isOwnMountPath("/Users/a/Drivebay/PhoneX", mounts), false);
+  assert.equal(lib.isOwnMountPath("/Volumes/Other", mounts), false);
+});
+
+test("the server never stats a mount synchronously when listing drives", () => {
+  const source = fs.readFileSync(path.resolve("app/src/lib/files/fs.server.ts"), "utf8");
+  assert.equal(/existsSync\(/.test(source), false);
+  assert.match(source, /ownMountTargets/);
+});
+
+test("the launcher restarts a crashed or silent server and the tray restarts the launcher", () => {
+  const launcher = fs.readFileSync(path.resolve("installer/launcher.mjs"), "utf8");
+  assert.match(launcher, /Restarting the Drivebay server/);
+  assert.match(launcher, /stopped answering/);
+  const tray = fs.readFileSync(path.resolve("installer/tray/DrivebayTray.cs"), "utf8");
+  assert.match(tray, /RestartAfterCrash/);
+});

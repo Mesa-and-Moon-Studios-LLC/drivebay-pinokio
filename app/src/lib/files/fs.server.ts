@@ -1,8 +1,9 @@
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isSameOrInside, uniquePasteName } from "./clipboard.mjs";
+import { isOwnMountPath, ownMountTargets } from "./linked-explorer.mjs";
 import type { DirListing, Drive, FileCategory, FsEntry, FsKind } from "./types";
 
 const TEXT_EXTS = new Set([
@@ -193,6 +194,38 @@ async function toEntry(dir: string, name: string): Promise<FsEntry | null> {
   }
 }
 
+/**
+ * Probe a path without ever blocking the event loop or waiting forever. A drive that is
+ * a Drivebay mount of another machine is served by this very process, so a synchronous
+ * existsSync on it deadlocks the whole server. These helpers are async and time-limited.
+ */
+function withTimeout<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+function pathExists(p: string, ms = 2000): Promise<boolean> {
+  return withTimeout(
+    fs.access(p).then(
+      () => true,
+      () => false,
+    ),
+    ms,
+    false,
+  );
+}
+
 async function addIfDir(drives: Drive[], id: string, dir: string, label: string, kind: Drive["kind"]) {
   try {
     const st = await fs.stat(dir);
@@ -204,14 +237,16 @@ async function addIfDir(drives: Drive[], id: string, dir: string, label: string,
   }
 }
 
-async function addChildren(drives: Drive[], parent: string, kind: Drive["kind"]) {
+async function addChildren(drives: Drive[], parent: string, kind: Drive["kind"], own?: Awaited<ReturnType<typeof ownMountTargets>>) {
   try {
     const names = await fs.readdir(parent);
     for (const name of names) {
       if (name.startsWith(".")) continue;
       const full = path.join(parent, name);
+      if (own && isOwnMountPath(full, own)) continue;
       try {
-        const st = await fs.stat(full);
+        const st = await withTimeout(fs.stat(full), 2000, null);
+        if (!st) continue;
         if (st.isDirectory()) {
           drives.push({
             id: `${kind}-${name}`,
@@ -274,10 +309,11 @@ async function resolvePinnedLetter(letter: string): Promise<string> {
   return winLetterPath(letter);
 }
 
-async function addPinnedLetters(drives: Drive[]) {
+async function addPinnedLetters(drives: Drive[], own?: Awaited<ReturnType<typeof ownMountTargets>>) {
   const have = new Set(drives.map((d) => d.id.toUpperCase()));
   for (const letter of PINNED_LETTERS) {
     if (have.has(letter)) continue;
+    if (own?.letters.has(letter)) continue;
     const resolved = await resolvePinnedLetter(letter);
     drives.push({
       id: letter,
@@ -293,25 +329,28 @@ export async function listDrives(): Promise<Drive[]> {
   const drives: Drive[] = [];
 
   if (process.platform === "win32") {
+    const own = await ownMountTargets();
     for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+      if (own.letters.has(letter)) continue;
       const p = winLetterPath(letter);
-      if (existsSync(p)) {
+      if (await pathExists(p)) {
         drives.push({ id: letter, path: p, label: `${letter}:`, kind: "volume" });
       }
     }
-    await addPinnedLetters(drives);
+    await addPinnedLetters(drives, own);
     await addIfDir(drives, "home", os.homedir(), "Home", "home");
     return uniqueDrives(drives);
   }
 
+  const own = await ownMountTargets();
   await addIfDir(drives, "root", "/", "System", "system");
   await addIfDir(drives, "home", os.homedir(), "Home", "home");
-  await addPinnedLetters(drives);
+  await addPinnedLetters(drives, own);
   if (process.platform === "darwin") {
-    await addChildren(drives, "/Volumes", "volume");
+    await addChildren(drives, "/Volumes", "volume", own);
   } else {
-    await addChildren(drives, "/mnt", "volume");
-    await addChildren(drives, "/media", "volume");
+    await addChildren(drives, "/mnt", "volume", own);
+    await addChildren(drives, "/media", "volume", own);
     await addIfDir(drives, "workspace", "/workspace", "Workspace", "project");
   }
   return uniqueDrives(drives);

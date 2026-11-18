@@ -949,9 +949,17 @@ internal static class Program
                 serverProcess.EnableRaisingEvents = true;
                 serverProcess.Exited += delegate
                 {
+                    int exitCode = 0;
                     try
                     {
-                        sink.BeginInvoke((MethodInvoker)delegate { OnServerExited(); });
+                        exitCode = serverProcess != null ? serverProcess.ExitCode : 0;
+                    }
+                    catch
+                    {
+                    }
+                    try
+                    {
+                        sink.BeginInvoke((MethodInvoker)delegate { OnServerExited(exitCode); });
                     }
                     catch
                     {
@@ -968,7 +976,39 @@ internal static class Program
         }
     }
 
-    static void OnServerExited()
+    static int crashCount;
+    static DateTime crashWindowStart = DateTime.MinValue;
+
+    // If the server (launcher) dies on its own with an error code, start it again.
+    static void RestartAfterCrash()
+    {
+        DateTime now = DateTime.UtcNow;
+        if ((now - crashWindowStart).TotalMinutes > 10)
+        {
+            crashWindowStart = now;
+            crashCount = 0;
+        }
+        crashCount++;
+        if (crashCount > 5)
+        {
+            Log("Drivebay server keeps stopping. Not restarting it again.");
+            return;
+        }
+        int delay = Math.Min(15000, 2000 * crashCount);
+        Log("Restarting the Drivebay server in " + (delay / 1000) + " seconds.");
+        System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer();
+        retry.Interval = delay;
+        retry.Tick += delegate
+        {
+            retry.Stop();
+            retry.Dispose();
+            if (quitting || userStopped || ServerAlive()) return;
+            StartServer(false);
+        };
+        retry.Start();
+    }
+
+    static void OnServerExited(int exitCode)
     {
         serverProcess = null;
         if (quitting) return;
@@ -985,6 +1025,7 @@ internal static class Program
         }
         SetState(RunState.Failed, port);
         Log("Drivebay server stopped unexpectedly.");
+        if (exitCode != 0) RestartAfterCrash();
     }
 
     static void StopServer()
