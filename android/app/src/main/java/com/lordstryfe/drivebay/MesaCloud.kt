@@ -234,6 +234,51 @@ object MesaCloud {
         return "$root/v1/accounts:$method?key=" + enc(config.apiKey)
     }
 
+    /** Firebase turns a refresh token into a new one-hour ID token here. */
+    fun refreshUrl(config: Config): String {
+        val root = if (config.authEmulator.isNotBlank()) {
+            config.authEmulator + "/securetoken.googleapis.com"
+        } else {
+            "https://securetoken.googleapis.com"
+        }
+        return "$root/v1/token?key=" + enc(config.apiKey)
+    }
+
+    fun refreshBody(refreshToken: String): String =
+        "grant_type=refresh_token&refresh_token=" + enc(refreshToken)
+
+    /** Reads id_token, refresh_token and the account email claim from a securetoken response. */
+    fun refreshedSession(json: JSONObject, fallbackEmail: String): Triple<String, String, String>? {
+        val token = json.optString("id_token").ifBlank { json.optString("access_token") }
+        val refresh = json.optString("refresh_token")
+        if (token.isBlank() || refresh.isBlank()) return null
+        val email = jwtClaim(token, "email").ifBlank { fallbackEmail }
+        return Triple(token, email, refresh)
+    }
+
+    /** Expiry of a JWT in epoch seconds, or 0 when it cannot be read. */
+    fun jwtExpiry(token: String): Long {
+        return jwtClaim(token, "exp").toLongOrNull() ?: 0L
+    }
+
+    /** True when the token is missing, unreadable, or expires within the margin. */
+    fun tokenStale(token: String, nowSeconds: Long, marginSeconds: Long = 120): Boolean {
+        val exp = jwtExpiry(token)
+        return exp <= 0L || exp - marginSeconds <= nowSeconds
+    }
+
+    private fun jwtClaim(token: String, name: String): String {
+        val parts = token.split('.')
+        if (parts.size != 3) return ""
+        return try {
+            val bytes = java.util.Base64.getUrlDecoder().decode(parts[1])
+            val json = JSONObject(String(bytes, Charsets.UTF_8))
+            if (json.has(name)) json.get(name).toString() else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun emailAuthBody(action: String, email: String, password: String): String {
         val address = email.trim().lowercase(Locale.US)
         val body = JSONObject()

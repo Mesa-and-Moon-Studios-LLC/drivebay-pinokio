@@ -102,9 +102,19 @@ object MesaPanel {
         thread(name = "mesa-machines") {
             // Refresh this phone's own record first so the other machines see it as online.
             registerBlocking(activity)
-            val directory = fetchDirectory(config, session.first, machineId(activity))
+            val token = freshToken(activity, config, false)
+            var directory = token?.let { fetchDirectory(config, it, machineId(activity)) }
+            if (directory == null && token != null) {
+                // The cloud may have refused a token that still looked fine here. Get a new one and try once more.
+                directory = freshToken(activity, config, true)?.let { fetchDirectory(config, it, machineId(activity)) }
+            }
             if (directory == null) {
-                activity.runOnUiThread { toast(activity, "The Mesa and Moon cloud did not return machines.") }
+                val message = if (loadSession(activity) == null) {
+                    "Your Mesa and Moon sign-in expired. Sign in again."
+                } else {
+                    "The Mesa and Moon cloud did not return machines."
+                }
+                activity.runOnUiThread { toast(activity, message) }
                 return@thread
             }
             var dek = loadDek(activity)
@@ -476,14 +486,15 @@ object MesaPanel {
             false,
             "",
         )
-        val directory = fetchDirectory(config, session.first, machineId(activity))
+        val token = freshToken(activity, config, false) ?: return
+        val directory = fetchDirectory(config, token, machineId(activity))
         val payload = if (directory?.locked == true) {
             val dek = loadDek(activity) ?: return
             runCatching { MesaVault.encryptDirectory(dek, body) }.getOrNull() ?: return
         } else {
             body
         }
-        post(config.cloudApi + "/machines.php", payload.toString(), session.first)
+        post(config.cloudApi + "/machines.php", payload.toString(), token)
         val dek = loadDek(activity)
         val listed = if (directory?.locked == true) {
             if (dek == null) JSONArray() else openLocked(dek, directory.machines)
@@ -606,6 +617,56 @@ object MesaPanel {
             .putString("idToken", session.first)
             .putString("email", session.second)
             .apply()
+    }
+
+    private val tokenLock = Any()
+
+    /**
+     * A Firebase ID token lives one hour. Use the saved refresh token to get a new one when the
+     * saved one is old, or when force is true because the cloud refused it. Call off the main thread.
+     * Returns null when there is no session or the sign-in can no longer be refreshed.
+     */
+    private fun freshToken(activity: Activity, config: MesaCloud.Config, force: Boolean): String? {
+        synchronized(tokenLock) {
+            val session = loadSession(activity) ?: return null
+            if (!force && !MesaCloud.tokenStale(session.first, System.currentTimeMillis() / 1000)) return session.first
+            val refresh = CredentialVault(activity).load("mesa-refresh").orEmpty()
+            if (refresh.isBlank()) return null
+            val connection = (URL(MesaCloud.refreshUrl(config)).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                connectTimeout = 8000
+                readTimeout = 8000
+            }
+            return try {
+                connection.outputStream.use { it.write(MesaCloud.refreshBody(refresh).toByteArray()) }
+                val code = connection.responseCode
+                if (code in 200..299) {
+                    val text = connection.inputStream.bufferedReader().readText()
+                    val next = MesaCloud.refreshedSession(JSONObject(text), session.second)
+                    if (next == null) {
+                        null
+                    } else {
+                        saveSession(activity, next)
+                        next.first
+                    }
+                } else {
+                    val text = connection.errorStream?.bufferedReader()?.readText().orEmpty()
+                    val reason = runCatching { JSONObject(text).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
+                    // The account was disabled, deleted, or its sign-in was revoked. Refreshing can never work again.
+                    if (reason.startsWith("TOKEN_EXPIRED") || reason.startsWith("INVALID_REFRESH_TOKEN") ||
+                        reason.startsWith("USER_DISABLED") || reason.startsWith("USER_NOT_FOUND")) {
+                        clearSession(activity)
+                    }
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                connection.disconnect()
+            }
+        }
     }
 
     private fun loadSession(activity: Activity): Pair<String, String>? {
