@@ -1,0 +1,93 @@
+/**
+ * An update (silent or not) must be recognised as an update, so it never asks for or writes a
+ * username and password again. A fresh install must still require them.
+ *
+ * Root cause this guards: NSIS cuts a command string at 1024 characters. The old inline
+ * "detect update" PowerShell was longer, got cut mid-expression, failed to parse, and every update
+ * was treated as a fresh install. That ran the account step with no username and showed
+ * "Username is required".
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const nsi = fs.readFileSync(path.join(here, "drivebay.nsi"), "utf8");
+const fn = (name) => {
+  const start = nsi.indexOf(`Function ${name}`);
+  return nsi.slice(start, nsi.indexOf("\nFunctionEnd", start));
+};
+
+test("DetectUpdate runs a script file, with no inline command that NSIS would cut at 1024 characters", () => {
+  const detect = fn("DetectUpdate");
+  assert.match(detect, /File "\/oname=\$PLUGINSDIR\\detect-update\.ps1" "windows\\detect-update\.ps1"/);
+  assert.match(detect, /-File "\$PLUGINSDIR\\detect-update\.ps1"/);
+  for (const line of detect.split("\n")) {
+    if (line.includes("nsExec::")) assert.ok(line.length < 400, `inline command too long (${line.length})`);
+  }
+  assert.ok(fs.existsSync(path.join(here, "windows", "detect-update.ps1")));
+});
+
+test("an update skips the account step and starts the server; a fresh install still asks for the account", () => {
+  const section = nsi.slice(nsi.indexOf('Section "Install"'));
+  const skip = section.indexOf("Goto update_files_done");
+  const write = section.indexOf('!insertmacro WriteUtf16 "$TEMP\\drivebay-pending-user.txt"');
+  assert.ok(skip > 0 && write > skip, "the update branch jumps past the account write");
+  assert.ok(section.indexOf("migrate_port_keep:") < write);
+  // The update branch starts the tray and checks health.
+  assert.match(section, /\$\{If\} \$Update == "1"\s+DetailPrint "Starting Drivebay\."\s+ExecShell "" "\$INSTDIR\\DrivebayTray\.exe"/);
+  // A fresh install still requires a valid username and password.
+  assert.match(nsi, /Function AccountPageLeave[\s\S]*?UsernameOk/);
+  const setup = fs.readFileSync(path.join(here, "windows", "write-setup.ps1"), "utf8");
+  assert.match(setup, /throw "Username is required\."/);
+  assert.match(setup, /throw "Password must be at least 8 characters\."/);
+});
+
+test("installer message boxes that can appear on an update are skipped when silent", () => {
+  assert.match(nsi, /could not be saved[^\n]*\/SD IDOK/);
+  assert.match(nsi, /did not answer on port[^\n]*\/SD IDOK/);
+});
+
+const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"], { encoding: "utf8" });
+const havePwsh = !pwsh.error && pwsh.status === 0;
+
+function detect(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dbay-detect-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dbay-detect-tmp-"));
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(root, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  }
+  const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", path.join(here, "windows", "detect-update.ps1"), "-Root", root], {
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp },
+  });
+  const portFile = path.join(temp, "drivebay-update-port.txt");
+  return { code: result.status, port: fs.existsSync(portFile) ? fs.readFileSync(portFile, "utf8") : null, stderr: result.stderr };
+}
+
+test("detect-update.ps1 reads the mode and port from config.json", { skip: !havePwsh && "pwsh is not installed" }, () => {
+  assert.deepEqual(pick(detect({ "config.json": '{"port":8766,"version":"3.38.1","mode":"tailscale"}' })), { code: 2, port: "8766" });
+  assert.deepEqual(pick(detect({ "config.json": '{"port":9000,"mode":"both"}' })), { code: 4, port: "9000" });
+  assert.deepEqual(pick(detect({ "config.json": '{"port":"8765","mode":"regular"}' })), { code: 3, port: "8765" });
+});
+
+test("detect-update.ps1 treats an empty folder as a fresh install", { skip: !havePwsh && "pwsh is not installed" }, () => {
+  assert.deepEqual(pick(detect({})), { code: 0, port: null });
+  assert.deepEqual(pick(detect({ "config.json": '{"port":80,"mode":"tailscale"}' })), { code: 0, port: null }, "port below 1024 is not usable");
+  assert.deepEqual(pick(detect({ "drivebay.port": "8765" })), { code: 0, port: null }, "a port file alone is not an account");
+});
+
+test("detect-update.ps1 still sees an existing account when config.json is missing", { skip: !havePwsh && "pwsh is not installed" }, () => {
+  assert.deepEqual(pick(detect({ "drivebay.port": "8770", "auth.secret": "x" })), { code: 3, port: "8770" });
+  assert.deepEqual(pick(detect({ "drivebay.port": "8771", "data/PG_VERSION": "16" })), { code: 3, port: "8771" });
+});
+
+function pick({ code, port }) {
+  return { code, port };
+}

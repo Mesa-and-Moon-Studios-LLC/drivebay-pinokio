@@ -11,6 +11,7 @@ All user-facing Drivebay versions. Newest first.
 - Sign in with Apple was already on both clients next to Google and email. It uses the same Firebase Apple provider and the same backend token check. No code change was needed. See docs/linked-machines.md for the Apple setup facts.
 - Server (not deployed by the app): new `license_accounts` table and `link`, `account`, `unlink` actions on `license.php` (Firebase bearer token required), link/unlink in `license-admin.php` and `license-admin.mjs`. See server/cloud-api/DEPLOY.md section 8.
 - Desktop 3.39.0, Android 3.39.0 (versionCode 33900). The Windows installer, Linux archive and install script now report 3.39.0 (VERSION.txt, version manifest, install.ps1).
+- Windows installer fix: an update (silent or not) is now recognised as an update. Before, the check was cut off by NSIS's 1024-character command limit, so an update acted like a fresh install, showed "Username is required" and did not restart Drivebay. The check is now a script (`windows/detect-update.ps1`). A fresh install still requires a username and password.
 
 ## 3.38.18 (not released)
 

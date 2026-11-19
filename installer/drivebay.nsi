@@ -170,7 +170,11 @@ FunctionEnd
 Function DetectUpdate
   ; Exit 2 tailscale, 4 both, 3 regular, 0 no install. Writes the saved port when found.
   ; No nested quotes: NSIS single quotes would end the command.
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -Command "$$root=Join-Path $$env:LOCALAPPDATA Drivebay; $$cfg=Join-Path $$root config.json; $$code=0; $$portText=$$null; if (Test-Path -LiteralPath $$cfg) { try { $$j=Get-Content -LiteralPath $$cfg -Raw | ConvertFrom-Json; $$m=[string]$$j.mode; $$portNum=0; $$ok=[int]::TryParse([string]$$j.port,[ref]$$portNum); if ($$ok -and $$portNum -ge 1024 -and $$portNum -le 65535) { if ($$m.StartsWith([string][char]116)) { $$code=2; $$portText=[string]$$portNum } elseif ($$m.StartsWith([string][char]98)) { $$code=4; $$portText=[string]$$portNum } elseif ($$m.StartsWith([string][char]114)) { $$code=3; $$portText=[string]$$portNum } } } catch {} }; if ($$code -eq 0) { $$f=Join-Path $$root drivebay.port; $$a=Join-Path $$root pending-account.json; $$d=Join-Path $$root data; $$s=Join-Path $$root auth.secret; if ((Test-Path -LiteralPath $$f) -and ((Test-Path -LiteralPath $$a) -or (Test-Path -LiteralPath $$d) -or (Test-Path -LiteralPath $$s))) { $$rawPort=[System.IO.File]::ReadAllText($$f).Trim(); $$portNum=0; $$ok=[int]::TryParse($$rawPort,[ref]$$portNum); if ($$ok -and $$portNum -ge 1024 -and $$portNum -le 65535) { $$code=3; $$portText=[string]$$portNum } } }; if ($$portText) { $$utf8=New-Object System.Text.UTF8Encoding $$false; [System.IO.File]::WriteAllText((Join-Path $$env:TEMP drivebay-update-port.txt), $$portText, $$utf8) }; exit $$code"'
+  ; The logic lives in windows\detect-update.ps1. An inline command here is cut at 1024 characters by NSIS.
+  InitPluginsDir
+  Delete "$TEMP\drivebay-update-port.txt"
+  File "/oname=$PLUGINSDIR\detect-update.ps1" "windows\detect-update.ps1"
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\detect-update.ps1"'
   Pop $0
   Pop $1
   ${If} $0 == "2"
@@ -697,7 +701,7 @@ Section "Install"
     ${If} $SetupError == ""
       StrCpy $SetupError "No error text was returned (exit $0)."
     ${EndIf}
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay is installed, but the password file could not be saved.$\r$\n$\r$\n$SetupError$\r$\n$\r$\nSet the username and password in the browser the first time you open Drivebay. The same text is in the install log."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay is installed, but the password file could not be saved.$\r$\n$\r$\n$SetupError$\r$\n$\r$\nSet the username and password in the browser the first time you open Drivebay. The same text is in the install log." /SD IDOK
   ${EndIf}
 
   update_files_done:
@@ -759,7 +763,7 @@ Section "Install"
     ${If} $0 == "0"
       DetailPrint "Drivebay updated to ${VERSION}"
     ${Else}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay did not answer on port $Port. The program on that port is not this Drivebay server, so the update did not finish."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay did not answer on port $Port. The program on that port is not this Drivebay server, so the update did not finish." /SD IDOK
     ${EndIf}
   ${EndIf}
 SectionEnd
