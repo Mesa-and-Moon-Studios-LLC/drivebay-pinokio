@@ -2,6 +2,13 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.39.1 (not released)
+
+- Android 3.39.1 (versionCode 33901). Fix: tapping Request to join on an invitation failed with "device key invalid". The phone looked for its device public key in a vault entry nothing ever wrote, so it sent a blank key to the member directory (and to the owner's machine). It now sends the phone's real key, creating it if needed.
+- The My devices note "No join password is set yet" is reworded. It is about your own login, not the login that invited you.
+- Server (deployed): the members API now refuses inviting your own account, never treats an owner as a member of their own network, and a missing device key now says "This device did not send a device key. Update DriveBay, sign in again, and retry."
+- Desktop: a join that has no registered public key stops with a clear message. Desktop stays 3.39.0.
+
 ## 3.39.0 (not released)
 
 - Editions licensing is merged into this branch (Free, Pro, Elite, Enterprise; signed license keys, purchase codes, seat receipts, offline Enterprise files). Remote access, public access and shared-folder counts follow the edition. Nothing else changes for Free users.

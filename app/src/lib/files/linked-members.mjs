@@ -603,7 +603,7 @@ export async function joinInvitedNetwork(home, { ownerUid = "", passphrase } = {
   const work = rows.length ? rows : targets;
 
   const identity = loadIdentity(home);
-  if (!identity?.machineId || !identity.privateKey) {
+  if (!identity?.machineId || !identity.privateKey || !identity.publicKey) {
     return { ok: false, error: "This machine has not registered a device key yet." };
   }
   const account = loadAccount(home);

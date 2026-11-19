@@ -257,7 +257,7 @@ object MesaPanel {
                 })
                 if (!snap.locked) {
                     body.addView(TextView(activity).apply {
-                        text = "No join password is set yet. Set one on a computer (Settings, My devices) to join with a password and an approval."
+                        text = "Your own login has no join password yet. Set one on a computer (Settings, My devices) so your other devices can join it. People who invited you use their own."
                         textSize = 12f
                         setPadding(0, 8, 0, 8)
                     })
@@ -1354,7 +1354,7 @@ object MesaPanel {
         }
         saveUjk(activity, ownerUid, ujk)
         val member = row.optJSONObject("member") ?: JSONObject()
-        val publicKey = CredentialVault(activity).load("mesa-machine-public").orEmpty()
+        val publicKey = publicKey(activity)
         val registered = MesaMembers.registerDevice(
             config.cloudApi,
             token,
@@ -1416,7 +1416,7 @@ object MesaPanel {
                 .put("userJoin", true)
                 .put("email", loadSession(activity)?.second ?: "")
                 .put("memberKey", machine.optString("memberKey"))
-                .put("publicKey", CredentialVault(activity).load("mesa-machine-public").orEmpty())
+                .put("publicKey", publicKey(activity))
         }.getOrNull() ?: return null
         val (status, text) = postJson("$origin/api/link/request", request.toString())
         val asked = runCatching { JSONObject(text) }.getOrNull()

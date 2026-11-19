@@ -546,6 +546,9 @@ function drivebay_register_member_device(PDO $pdo, $user, $input) {
         if ($row['status'] === 'revoked') {
             continue;
         }
+        if ($row['owner_uid'] === $uid) {
+            continue; // never a member of your own network
+        }
         if ($ownerUid !== '' && $row['owner_uid'] !== $ownerUid) {
             continue;
         }
@@ -584,7 +587,7 @@ function drivebay_register_member_device(PDO $pdo, $user, $input) {
     }
     $publicKey = trim((string) ($input['publicKey'] ?? ''));
     if (strlen($publicKey) < 16 || strlen($publicKey) > 4096) {
-        return array('ok' => false, 'error' => 'That device key is invalid.');
+        return array('ok' => false, 'error' => 'This device did not send a device key. Update DriveBay, sign in again, and retry.');
     }
     $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
     $values = array($ownerUid, $memberKey, $machineId, $display, $type, $publicKey, 'user', 'pending', drivebay_member_now());
@@ -906,6 +909,10 @@ function drivebay_members_handle(PDO $pdo, $user, $method, $body = array(), $que
     }
 
     if ($action === 'invite') {
+        $own = drivebay_token_email($user);
+        if ($own !== '' && drivebay_clean_email($body['email'] ?? '') === $own) {
+            return array('status' => 400, 'body' => array('ok' => false, 'error' => 'That is your own account. Invite someone else, or sign in on the other device with this account.'));
+        }
         $result = drivebay_invite_member($pdo, $uid, $body['email'] ?? '', $body['provider'] ?? '');
         return array('status' => !empty($result['ok']) ? 200 : 400, 'body' => $result);
     }

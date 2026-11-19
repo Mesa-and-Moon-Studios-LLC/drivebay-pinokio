@@ -120,6 +120,27 @@ $pdo->prepare('UPDATE drivebay_licenses SET kind = ?, seats = ?, devices_unlimit
     ->execute(array('owner', 65535, 1, 'uid-aaron'));
 expect(drivebay_network_device_limit($pdo, 'uid-aaron') === 0, 'owner codes are unlimited');
 
+// 3.39.1: the Android app once sent a blank device key; the server must say so clearly.
+$selfInvite = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'invite', 'email' => 'Aaron@MesaAndMoon.com'));
+expect($selfInvite['status'] === 400 && empty($selfInvite['body']['ok']), 'an owner cannot invite their own account');
+expect(strpos($selfInvite['body']['error'] ?? '', 'your own account') !== false, 'the self-invite error is plain');
+expect(drivebay_find_member_by_email($pdo, 'uid-aaron', 'aaron@mesaandmoon.com') === null, 'no self-invite row is written');
+
+$bob = array('sub' => 'uid-bob', 'email' => 'bob@gmail.com', 'firebase' => array('sign_in_provider' => 'google.com'));
+$bobInvite = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'invite', 'email' => 'bob@gmail.com', 'provider' => 'google.com'));
+$bobKey = $bobInvite['body']['member']['memberKey'];
+$blank = drivebay_members_handle($pdo, $bob, 'POST', array(
+    'action' => 'register-device', 'ownerUid' => 'uid-aaron', 'memberKey' => $bobKey,
+    'machineId' => 'phone-blankkey0001', 'displayName' => 'Phone', 'type' => 'phone', 'publicKey' => '',
+));
+expect(empty($blank['body']['ok']), 'a device with no key is refused');
+expect(strpos($blank['body']['error'] ?? '', 'did not send a device key') !== false, 'the blank-key error says what happened');
+$withKey = drivebay_members_handle($pdo, $bob, 'POST', array(
+    'action' => 'register-device', 'ownerUid' => 'uid-aaron', 'memberKey' => $bobKey,
+    'machineId' => 'phone-blankkey0001', 'displayName' => 'Phone', 'type' => 'phone', 'publicKey' => str_repeat('E', 44),
+));
+expect(!empty($withKey['body']['ok']), 'the same device registers once it sends its key');
+
 if ($failed) {
     fwrite(STDERR, "$failed test(s) failed\n");
     exit(1);
