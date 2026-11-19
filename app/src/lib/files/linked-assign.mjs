@@ -29,6 +29,16 @@ function sameJson(a, b) {
  * @returns {{ok: true, grants: object[], remoteAccess: boolean} | {ok: false, reason: string}}
  */
 export function evaluateAssignment(answer, { selfId, peerId, publicKey = "" }) {
+  const base = evaluateMemberDevice(answer, { peerId, publicKey });
+  if (!base.ok) return base;
+  const machines = Array.isArray(answer.machines) ? answer.machines : [];
+  const here = machines.find((row) => row?.machineId === selfId && (row.source === "assigned" || row.source === "main"));
+  if (!selfId || !here) return { ok: false, reason: "not-assigned" };
+  return base;
+}
+
+/** The person is active, and this device is registered to them, approved, and carries the key we hold. */
+export function evaluateMemberDevice(answer, { peerId, publicKey = "" }) {
   if (!answer?.ok || !answer.member) return { ok: false, reason: "not-invited" };
   const member = answer.member;
   if (member.status !== "active") return { ok: false, reason: "not-active" };
@@ -38,9 +48,6 @@ export function evaluateAssignment(answer, { selfId, peerId, publicKey = "" }) {
   if (!device.memberKey) return { ok: false, reason: "device-not-theirs" };
   if (device.status !== "approved") return { ok: false, reason: "device-not-approved" };
   if (!device.publicKey || (publicKey && device.publicKey !== publicKey)) return { ok: false, reason: "bad-device-key" };
-  const machines = Array.isArray(answer.machines) ? answer.machines : [];
-  const here = machines.find((row) => row?.machineId === selfId && row.source === "assigned");
-  if (!selfId || !here) return { ok: false, reason: "not-assigned" };
   const grants = Array.isArray(member.grants) ? member.grants : [];
   return { ok: true, grants, remoteAccess: grants.some((row) => row?.remoteAccess === true), publicKey: device.publicKey };
 }
@@ -88,7 +95,9 @@ export async function sweepAssignedGrants(home, { now = Date.now(), ttlMs = ASSI
   const result = { checked: 0, revoked: [], updated: [] };
   if (!home) return result;
   let state = loadPairState(home);
-  const assigned = Object.entries(state?.grants || {}).filter(([, grant]) => grant?.assigned === true && (grant.scope === "user" || grant.role === "user"));
+  // Assigned grants are re-checked and can be revoked. Hand-approved user grants only pick up the owner's
+  // current folders (Shared / private switches per machine); they are never revoked from here.
+  const assigned = Object.entries(state?.grants || {}).filter(([, grant]) => grant && (grant.scope === "user" || grant.role === "user"));
   if (!assigned.length) return result;
   const last = lastChecked.get(home) || 0;
   if (ttlMs > 0 && now - last < ttlMs && last <= now) return result;
@@ -103,8 +112,12 @@ export async function sweepAssignedGrants(home, { now = Date.now(), ttlMs = ASSI
     }
     result.checked += 1;
     if (!answer?.ok && !isDefinitiveNo(answer)) continue;
-    const verdict = evaluateAssignment(answer, { selfId: here, peerId, publicKey: grant.publicKey || "" });
+    const isAssigned = grant.assigned === true;
+    const verdict = isAssigned
+      ? evaluateAssignment(answer, { selfId: here, peerId, publicKey: grant.publicKey || "" })
+      : evaluateMemberDevice(answer, { peerId, publicKey: grant.publicKey || "" });
     state = loadPairState(home);
+    if (!verdict.ok && !isAssigned) continue;
     if (!verdict.ok) {
       const dropped = revokeGrant(state, peerId);
       if (dropped.ok) {
@@ -114,7 +127,7 @@ export async function sweepAssignedGrants(home, { now = Date.now(), ttlMs = ASSI
       continue;
     }
     const current = state.grants?.[peerId];
-    if (!current || current.assigned !== true) continue;
+    if (!current || (current.assigned === true) !== isAssigned) continue;
     if (!sameJson(current.folders, verdict.grants) || (current.remoteAccess === true) !== verdict.remoteAccess) {
       savePairState(home, {
         ...state,

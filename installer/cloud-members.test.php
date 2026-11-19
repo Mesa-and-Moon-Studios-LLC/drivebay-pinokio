@@ -177,6 +177,62 @@ expect(count($cleared['body']['machines']) === 1 && $cleared['body']['machines']
 $forgot = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'note-machine-forgotten', 'memberKey' => $bobKey, 'machineId' => 'pc-aaron-0001'));
 expect(count($forgot['body']['machines']) === 0, 'forgetting the device on the approving machine drops its approved row');
 drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('mac-aaron-0001')));
+// 3.39.2: only host computers can be assigned, never phones or a person's own devices.
+$ins->execute(array('uid-aaron', 'phone-aaron-0001', "Aaron's S25", 'phone', gmdate('Y-m-d H:i:s')));
+$ins->execute(array('uid-aaron', 'phone-blankkey0001', 'Their phone as a machine row', 'pc', gmdate('Y-m-d H:i:s')));
+$toPhone = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('phone-aaron-0001')));
+expect(empty($toPhone['body']['ok']) && $toPhone['status'] === 400, 'a phone cannot be assigned');
+$toOwnDevice = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('phone-blankkey0001')));
+expect(empty($toOwnDevice['body']['ok']) && $toOwnDevice['status'] === 400, "a person's own device cannot be assigned");
+// Per-machine Shared / private switches: access 'none' on one machine, nothing deleted.
+$g = array(
+    array('machineId' => '*', 'path' => 'shared', 'kind' => 'shared', 'access' => 'ro'),
+    array('machineId' => '*', 'path' => 'private', 'kind' => 'private', 'access' => 'rw'),
+    array('machineId' => 'mac-aaron-0001', 'path' => 'private', 'kind' => 'private', 'access' => 'none'),
+);
+$setOff = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-grants', 'memberKey' => $bobKey, 'grants' => $g));
+$offRow = null;
+foreach ($setOff['body']['grants'] ?? array() as $row) { if ($row['machineId'] === 'mac-aaron-0001') { $offRow = $row; } }
+expect(!empty($setOff['body']['ok']) && $offRow && $offRow['access'] === 'none' && $offRow['kind'] === 'private', 'private can be switched off for one machine');
+$bad1 = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-grants', 'memberKey' => $bobKey, 'grants' => array(array('machineId' => '*', 'path' => 'shared', 'kind' => 'shared', 'access' => 'none'))));
+expect(empty($bad1['body']['ok']), 'Shared cannot be switched off for all machines with a none row');
+$bad2 = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-grants', 'memberKey' => $bobKey, 'grants' => array(array('machineId' => 'mac-aaron-0001', 'path' => '/etc', 'kind' => 'custom', 'access' => 'none'))));
+expect(empty($bad2['body']['ok']), 'a custom folder cannot use none');
+$byUser = drivebay_members_handle($pdo, $bob, 'POST', array('action' => 'set-grants', 'memberKey' => $bobKey, 'grants' => $g));
+expect(empty($byUser['body']['ok']), 'an invited user cannot change grants');
+// 3.39.2: the main device. A computer only, owner-only, default from the first approval, shown to hosts and people.
+$ins->execute(array('uid-aaron', 'linux-aaron-0001', "Aaron's Linux box", 'linux', gmdate('Y-m-d H:i:s')));
+$listed = drivebay_members_handle($pdo, $owner, 'GET', array());
+expect(($listed['body']['mainDevice']['machineId'] ?? '') !== '' && empty($listed['body']['mainDevice']['explicit']), 'a default main device is offered before one is chosen');
+expect(strpos($listed['body']['mainDevice']['machineId'], 'phone') === false, 'the default main device is never a phone');
+$mainPhone = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-main-device', 'machineId' => 'phone-aaron-0001'));
+expect(empty($mainPhone['body']['ok']) && $mainPhone['status'] === 400, 'a phone cannot be the main device');
+$mainMember = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-main-device', 'machineId' => 'phone-blankkey0001'));
+expect(empty($mainMember['body']['ok']), "a person's device cannot be the main device");
+$mainForeign = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-main-device', 'machineId' => 'eve-machine-001'));
+expect(empty($mainForeign['body']['ok']), "someone else's machine cannot be the main device");
+$mainBob = drivebay_members_handle($pdo, $bob, 'POST', array('action' => 'set-main-device', 'machineId' => 'mac-aaron-0001'));
+expect(empty($mainBob['body']['ok']), "an invited user cannot set the owner's main device");
+$mainOk = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-main-device', 'machineId' => 'mac-aaron-0001'));
+expect(!empty($mainOk['body']['ok']) && $mainOk['body']['mainDevice']['machineId'] === 'mac-aaron-0001' && $mainOk['body']['mainDevice']['explicit'] === true, 'the owner can choose a computer as the main device');
+$lk = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'membership', 'memberKey' => $bobKey, 'machineId' => 'phone-blankkey0001'));
+$mainRow = null;
+foreach ($lk['body']['machines'] ?? array() as $m) { if ($m['machineId'] === 'mac-aaron-0001') { $mainRow = $m; } }
+expect($mainRow && $mainRow['source'] === 'main' && ($lk['body']['mainMachineId'] ?? '') === 'mac-aaron-0001', 'a host sees the main device as trusted by default');
+$assignMain = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('mac-aaron-0001', 'linux-aaron-0001')));
+$rawAssigned = array();
+foreach (drivebay_list_member_machines($pdo, 'uid-aaron', $bobKey) as $m) { $rawAssigned[$m['machineId']] = $m['source']; }
+expect(!isset($rawAssigned['mac-aaron-0001']) && ($rawAssigned['linux-aaron-0001'] ?? '') === 'assigned', 'the main device is never stored as an assignment');
+$people = drivebay_members_handle($pdo, $owner, 'GET', array());
+expect(($people['body']['mainDevice']['machineId'] ?? '') === 'mac-aaron-0001', 'the owner list shows the chosen main device');
+// The first invite from a computer makes it the main device when none was chosen.
+$dana = array('sub' => 'uid-dana', 'email' => 'dana@mesaandmoon.com', 'firebase' => array('sign_in_provider' => 'google.com'));
+$ins->execute(array('uid-dana', 'dana-laptop-0001', "Dana's laptop", 'windows', gmdate('Y-m-d H:i:s')));
+$ins->execute(array('uid-dana', 'dana-phone-00001', "Dana's phone", 'android', gmdate('Y-m-d H:i:s')));
+$danaInvite = drivebay_members_handle($pdo, $dana, 'POST', array('action' => 'invite', 'email' => 'friend2@gmail.com', 'machineId' => 'dana-phone-00001'));
+expect(($danaInvite['body']['mainDevice']['machineId'] ?? '') === 'dana-laptop-0001' && empty($danaInvite['body']['mainDevice']['explicit']), 'a phone sending the first invite does not become the main device');
+$danaInvite2 = drivebay_members_handle($pdo, $dana, 'POST', array('action' => 'invite', 'email' => 'friend3@gmail.com', 'machineId' => 'dana-laptop-0001'));
+expect(($danaInvite2['body']['mainDevice']['machineId'] ?? '') === 'dana-laptop-0001' && $danaInvite2['body']['mainDevice']['explicit'] === true, 'the computer that sends the first invite becomes the main device');
 drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'remove', 'memberKey' => $bobKey));
 $after = drivebay_list_member_machines($pdo, 'uid-aaron', $bobKey);
 expect(count($after) === 0, 'removing a person clears their machine assignments');

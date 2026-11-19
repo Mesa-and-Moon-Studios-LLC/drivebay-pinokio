@@ -28,6 +28,7 @@ import { acceptReciprocalOffer, applyForget } from "./linked-reciprocal.mjs";
 import { honorAttestation, publicPendingList, makeAttestation, spreadHonoredApproval, verifyAttestation, alreadyTrustedGrant, alreadyTrustedUserGrant, sponsoredJoinAllowed } from "./linked-sponsor.mjs";
 import { checkAssignedJoin, sweepAssignedGrants } from "./linked-assign.mjs";
 import { noteMachineApproved, noteMachineForgotten } from "./linked-members.mjs";
+import { networkManifest, networkChunk, retireNetworkFolders } from "./linked-move.mjs";
 import { foldersForUserGrant, publicPeople, invitePerson, savePeopleGrants, removePerson, setUserJoinPassword, publishUserJoinWraps, ensureNetworkFolders, applyRemovedMember, setLocalMember, markDeviceApproved, loadUjk } from "./linked-members.mjs";
 import { loadDek } from "./linked-vault.mjs";
 import {
@@ -550,6 +551,22 @@ export async function handleLinkedHttp({
     const trusted = grantForToken(state, pairTokenFrom(headers, payload));
     return loopback || (trusted && trusted.scope === "full" && trusted.role !== "user");
   };
+
+  // Owner-only: the new main device copies the network folders from here (see linked-move.mjs).
+  if (pathname.startsWith("/api/link/network-folders/") && verb === "POST") {
+    if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can move the network folders." });
+    if (pathname.endsWith("/manifest")) return json(200, networkManifest(home));
+    if (pathname.endsWith("/chunk")) {
+      const piece = networkChunk(home, payload.rel, payload.offset, payload.length);
+      if (!piece.ok) return json(piece.status || 400, { error: piece.error });
+      return { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(piece.data.length), "cache-control": "no-store" }, body: piece.data };
+    }
+    if (pathname.endsWith("/retire")) {
+      const done = retireNetworkFolders(home, String(payload.manifestHash || ""));
+      return json(done.ok ? 200 : done.status || 409, done.ok ? done : { ok: false, error: done.error });
+    }
+    return json(404, { error: "Unknown request." });
+  }
 
   if (pathname === "/api/link/people" && verb === "GET") {
     if (!peopleAdmin()) return json(403, { error: "Only a trusted admin device can manage people." });

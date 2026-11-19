@@ -549,6 +549,19 @@ object MesaPanel {
             isAllCaps = false
             setOnClickListener { invitePersonDialog(activity, dialog) }
         })
+        val mainId = MesaMembers.mainDeviceId(snap.people)
+        val mainName = (0 until snap.machines.length()).mapNotNull { snap.machines.optJSONObject(it) }
+            .firstOrNull { it.optString("machineId") == mainId }?.optString("displayName").orEmpty()
+        body.addView(TextView(activity).apply {
+            text = "Main device: " + (mainName.ifBlank { "not set" }) + ". It holds the Shared folder and each person's private folder. Only a computer can be the main device, never a phone."
+            textSize = 12f
+            setPadding(0, 12, 0, 4)
+        })
+        body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Change main device"
+            isAllCaps = false
+            setOnClickListener { chooseMainDeviceDialog(activity, dialog, snap.machines, mainId) }
+        })
         if (members.length() == 0) {
             body.addView(TextView(activity).apply {
                 text = "No one has been invited yet."
@@ -589,6 +602,11 @@ object MesaPanel {
                 setOnClickListener { chooseMachinesDialog(activity, dialog, member, snap.machines) }
             })
             body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Shared and private folder, per machine"
+                isAllCaps = false
+                setOnClickListener { machineFoldersDialog(activity, dialog, member, grants, snap.machines, mainId) }
+            })
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = "Grant a folder"
                 isAllCaps = false
                 setOnClickListener { grantFolderDialog(activity, dialog, key, grants) }
@@ -604,6 +622,90 @@ object MesaPanel {
                 setOnClickListener { removePerson(activity, dialog, key, false) }
             })
         }
+    }
+
+    private fun chooseMainDeviceDialog(activity: Activity, parent: android.app.AlertDialog, machines: JSONArray, mainId: String) {
+        val options = (0 until machines.length()).mapNotNull { machines.optJSONObject(it) }.filter {
+            it.optString("networkRole") != "user" && it.optString("type") != "phone" && it.optString("machineId").isNotBlank()
+        }
+        if (options.isEmpty()) {
+            toast(activity, "No computers to pick. Unlock your machine list first.")
+            return
+        }
+        val names = options.map { it.optString("displayName").ifBlank { "Computer" } + if (it.optString("machineId") == mainId) " (main now)" else "" }.toTypedArray()
+        var picked = options.indexOfFirst { it.optString("machineId") == mainId }.coerceAtLeast(0)
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Main device")
+            .setSingleChoiceItems(names, picked) { _, which -> picked = which }
+            .setPositiveButton("Set as main") { _, _ ->
+                val chosen = options[picked]
+                if (chosen.optString("machineId") == mainId) return@setPositiveButton
+                android.app.AlertDialog.Builder(activity)
+                    .setTitle("Make " + chosen.optString("displayName") + " the main device?")
+                    .setMessage("The folders do not move from here. To move them there, or start with empty folders, open DriveBay on that computer: Settings, My devices, People.")
+                    .setPositiveButton("Set main device") { _, _ ->
+                        thread(name = "mesa-main-device") {
+                            val config = loadConfig(activity) ?: return@thread
+                            val token = freshToken(activity, config, false)
+                            val result = if (token == null) MesaMembers.Result(false, error = "Sign in first.")
+                            else MesaMembers.setMainDevice(config.cloudApi, token, chosen.optString("machineId"))
+                            activity.runOnUiThread {
+                                toast(activity, if (result.ok) chosen.optString("displayName") + " is now the main device." else result.error ?: "Could not change the main device.")
+                                if (result.ok) {
+                                    parent.dismiss()
+                                    showMachines(activity)
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Shared and the person's private folder, on or off, for each machine they can use. Off only hides it. */
+    private fun machineFoldersDialog(activity: Activity, parent: android.app.AlertDialog, member: JSONObject, grants: JSONArray, machines: JSONArray, mainId: String) {
+        val usable = LinkedHashSet<String>()
+        if (mainId.isNotBlank()) usable.add(mainId)
+        val rows = member.optJSONArray("machines")
+        if (rows != null) for (i in 0 until rows.length()) rows.optJSONObject(i)?.optString("machineId")?.takeIf { it.isNotBlank() }?.let { usable.add(it) }
+        val hosts = (0 until machines.length()).mapNotNull { machines.optJSONObject(it) }.filter { it.optString("machineId") in usable && it.optString("type") != "phone" }
+        if (hosts.isEmpty()) {
+            toast(activity, "No machines to set yet.")
+            return
+        }
+        val labels = mutableListOf<String>()
+        val keys = mutableListOf<Pair<String, String>>()
+        for (host in hosts) {
+            val name = host.optString("displayName").ifBlank { "Computer" }
+            for ((kind, text) in listOf("shared" to "Shared folder", "private" to "Their private folder")) {
+                labels.add("$name: $text")
+                keys.add(host.optString("machineId") to kind)
+            }
+        }
+        val before = BooleanArray(keys.size) { MesaMembers.folderOn(grants, keys[it].first, keys[it].second) }
+        val checked = before.copyOf()
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Folders for " + member.optString("email"))
+            .setMessage("Turning a folder off hides it on that machine. Nothing is deleted.")
+            .setMultiChoiceItems(labels.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Save") { _, _ ->
+                var next = grants
+                for (i in keys.indices) if (checked[i] != before[i]) next = MesaMembers.withMachineFolder(next, keys[i].first, keys[i].second, checked[i])
+                if (next !== grants) updatePersonGrants(activity, parent, member.optString("memberKey"), next)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** The person's own devices, as read-only information. They are where they sign in, never something to assign. */
+    private fun theirDevicesText(member: JSONObject): String {
+        val devices = member.optJSONArray("devices") ?: return ""
+        val names = (0 until devices.length()).mapNotNull { devices.optJSONObject(it) }
+            .joinToString(", ") { it.optString("displayName").ifBlank { "Device" } + " (" + it.optString("status") + ")" }
+        return if (names.isBlank()) "" else "Their devices: $names. These are where they sign in, not machines you assign. "
     }
 
     private fun chooseMachinesDialog(activity: Activity, parent: android.app.AlertDialog, member: JSONObject, machines: JSONArray) {
@@ -629,6 +731,7 @@ object MesaPanel {
             .setTitle("Machines for $who")
             .setMessage(
                 (if (approvedNames.isNotBlank()) "Already trusted where you approved them: $approvedNames. " else "") +
+                    theirDevicesText(member) +
                     "Tick a computer to trust this person's devices there too, with the same folders. Untick to remove it on that computer's next request.",
             )
             .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }

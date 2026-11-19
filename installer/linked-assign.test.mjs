@@ -11,6 +11,8 @@ import { loadPairState, saveIdentity } from "../app/src/lib/files/linked-store.m
 import {
   cacheUjk,
   defaultMemberGrants,
+  foldersForUserGrant,
+  memberFolderState,
   ensureNetworkFolders,
   newUjk,
   privateFolderPath,
@@ -289,6 +291,66 @@ function memberSetup({ deviceStatus = "approved", machines }) {
   };
   return { home, memberships, fetchImpl, requests };
 }
+
+test("per-machine switches: private off here hides it here only, Shared off hides Shared, and nothing is deleted", async () => {
+  const ctx = setup();
+  const t = await token(ctx, await join(ctx));
+  const mine = path.join(privateFolderPath(ctx.home, MEMBER), "notes.txt");
+  const list = async () => Buffer.from((await call(ctx, "PROPFIND", "/dav/", null, auth(t))).body).toString("utf8");
+  assert.match(await list(), /My folder/);
+  // Private off on this machine (a row for this machine beats the all-machines row).
+  ctx.cloud.grants = [...defaultMemberGrants(), { machineId: HOST, path: "private", kind: "private", access: "none" }];
+  let xml = await list();
+  assert.doesNotMatch(xml, /My folder/);
+  assert.match(xml, /Shared/);
+  assert.ok(fs.existsSync(mine), "the private folder's files are still there");
+  // Private off on another machine does not touch this one.
+  ctx.cloud.grants = [...defaultMemberGrants(), { machineId: OTHER_HOST, path: "private", kind: "private", access: "none" }];
+  assert.match(await list(), /My folder/);
+  // Shared off here.
+  ctx.cloud.grants = [...defaultMemberGrants(), { machineId: HOST, path: "shared", kind: "shared", access: "none" }];
+  xml = await list();
+  assert.doesNotMatch(xml, /Shared/);
+  assert.match(xml, /My folder/);
+  // Both off: nothing listed, never the whole drive and never the default fallback.
+  ctx.cloud.grants = [...defaultMemberGrants(), { machineId: HOST, path: "shared", kind: "shared", access: "none" }, { machineId: HOST, path: "private", kind: "private", access: "none" }];
+  xml = await list();
+  assert.doesNotMatch(xml, /Shared|My folder|Macintosh HD/);
+  // Turning it back on restores it.
+  ctx.cloud.grants = defaultMemberGrants();
+  assert.match(await list(), /My folder/);
+  assert.equal(fs.readFileSync(mine, "utf8"), "mine");
+});
+
+test("foldersForUserGrant and memberFolderState follow the machine row over the all-machines row", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "db-assign-fs-"));
+  const grant = { memberKey: MEMBER, folders: [...defaultMemberGrants(), { machineId: HOST, path: "private", kind: "private", access: "none" }, { machineId: OTHER_HOST, path: "shared", kind: "shared", access: "none" }] };
+  const here = foldersForUserGrant(home, grant, HOST).folders.map((f) => f.kind);
+  const there = foldersForUserGrant(home, grant, OTHER_HOST).folders.map((f) => f.kind);
+  assert.deepEqual(here, ["shared"]);
+  assert.deepEqual(there, ["private"]);
+  assert.deepEqual(memberFolderState(grant.folders, HOST), { shared: true, private: false });
+  assert.deepEqual(memberFolderState(grant.folders, OTHER_HOST), { shared: false, private: true });
+  assert.deepEqual(memberFolderState(grant.folders, "some-third-machine"), { shared: true, private: true });
+  assert.deepEqual(memberFolderState([], HOST), { shared: true, private: true });
+});
+
+test("the main device trusts the person's approved devices by default, but still not an unapproved one", async () => {
+  const ctx = setup();
+  ctx.cloud.machines = [{ machineId: HOST, source: "main" }];
+  const joined = await join(ctx);
+  assert.equal(joined.answer.granted, true);
+  assert.equal(joined.answer.role, "user");
+  const t = await token(ctx, joined);
+  assert.match(Buffer.from((await call(ctx, "PROPFIND", "/dav/", null, auth(t))).body).toString("utf8"), /Shared/);
+  // No longer the main device: access ends on the next request.
+  ctx.cloud.machines = [{ machineId: OTHER_HOST, source: "main" }];
+  assert.equal((await call(ctx, "PROPFIND", "/dav/", null, auth(t))).status, 401);
+  const ctx2 = setup();
+  ctx2.cloud.machines = [{ machineId: HOST, source: "main" }];
+  ctx2.cloud.deviceStatus = "pending";
+  assert.equal((await join(ctx2)).answer.granted, false);
+});
 
 test("member side: only machines the owner assigned get a join request, and only once this device is approved", async () => {
   const ctx = memberSetup({ machines: [{ machineId: "host-machine-mini1", source: "assigned" }, { machineId: "host-machine-pc001", source: "approved" }] });

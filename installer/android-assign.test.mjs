@@ -26,3 +26,12 @@ test("the member side only auto-joins machines it was assigned, after its device
   assert.match(auto, /sendUserJoinRequest/);
   assert.equal(/link\/approve|approveRequest/.test(auto), false);
 });
+
+test("the phone shows the main device (computers only) and per-machine Shared / private switches", () => {
+  assert.match(panel, /Change main device/);
+  assert.match(members, /"set-main-device"/);
+  assert.match(panel, /it\.optString\("type"\) != "phone"/);
+  assert.match(panel, /Shared and private folder, per machine/);
+  assert.match(panel, /Nothing is deleted/);
+  assert.match(members, /fun trustedMachineIds/);
+});

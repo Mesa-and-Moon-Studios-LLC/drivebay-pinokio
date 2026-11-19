@@ -136,10 +136,20 @@ export function foldersForUserGrant(home, grant, selfId = "") {
   const hostId = selfId || "";
   const folders = [];
   const seen = new Set();
+  const kindOf = (row) => row.kind || (row.path === "shared" ? "shared" : row.path === "private" ? "private" : "custom");
+  // A row for this machine alone decides Shared / the private folder here, over the all-machines row.
+  // access "none" means the owner switched that folder off on this machine; nothing is deleted.
+  const here = new Set();
+  for (const row of listed) {
+    const k = kindOf(row);
+    if ((k === "shared" || k === "private") && hostId && String(row.machineId || "*") === hostId) here.add(k);
+  }
   for (const row of listed) {
     const machineId = String(row.machineId || "*");
     if (machineId !== "*" && hostId && machineId !== hostId) continue;
-    const kind = row.kind || (row.path === "shared" ? "shared" : row.path === "private" ? "private" : "custom");
+    const kind = kindOf(row);
+    if (row.access === "none") continue;
+    if ((kind === "shared" || kind === "private") && machineId === "*" && here.has(kind)) continue;
     let folderPath = "";
     let name = "";
     if (kind === "shared" || row.path === "shared") {
@@ -166,6 +176,20 @@ export function foldersForUserGrant(home, grant, selfId = "") {
   }
   if (memberKey) ensureNetworkFolders(home, memberKey);
   return { folders, remoteAccess: grant?.remoteAccess === true };
+}
+
+/** Whether Shared / the private folder are on for this person on one machine (a machine row beats the all-machines row). */
+export function memberFolderState(grants, machineId) {
+  const list = Array.isArray(grants) && grants.length ? grants : defaultMemberGrants();
+  const out = {};
+  for (const kind of ["shared", "private"]) {
+    const rows = list.filter((row) => (row.kind || (row.path === kind ? kind : "")) === kind || row.path === kind);
+    const own = rows.find((row) => String(row.machineId || "*") === machineId);
+    const all = rows.find((row) => String(row.machineId || "*") === "*");
+    const row = own || all;
+    out[kind] = !!row && row.access !== "none";
+  }
+  return out;
 }
 
 export function userGrantAllowsRemote(grant) {
@@ -329,9 +353,15 @@ export async function fetchPeople(home, fetchImpl = fetch) {
 }
 
 export async function invitePerson(home, { email, provider = "" }, fetchImpl = fetch) {
-  const result = await cloudCall(home, { method: "POST", body: { action: "invite", email, provider }, fetchImpl });
+  // The computer that sends the first invite becomes the main device (the cloud ignores this once one is chosen).
+  const result = await cloudCall(home, { method: "POST", body: { action: "invite", email, provider, machineId: loadIdentity(home)?.machineId || "" }, fetchImpl });
   if (result.ok && result.member) setLocalMember(home, result.member);
   return result;
+}
+
+/** Owner: choose the main device. The cloud refuses a phone or anything that is not one of the owner's computers. */
+export async function setMainDevice(home, machineId, fetchImpl = fetch) {
+  return cloudCall(home, { method: "POST", body: { action: "set-main-device", machineId }, fetchImpl });
 }
 
 export async function acceptInvite(home, ownerUid = "", fetchImpl = fetch) {
@@ -563,7 +593,8 @@ export async function fetchMemberMachines(home, fetchImpl = fetch) {
     const grants = Array.isArray(member.grants) && member.grants.length ? member.grants : defaultMemberGrants();
     const ujk = loadInviteeUjk(home, ownerUid);
     if (!ujk || member.status !== "active" || !Array.isArray(row.directory)) continue;
-    const assignedIds = new Set((Array.isArray(member.machines) ? member.machines : []).filter((m) => m?.source === "assigned").map((m) => m.machineId));
+    // The main device trusts a person's approved devices by default, the same as an assignment.
+    const assignedIds = new Set((Array.isArray(member.machines) ? member.machines : []).filter((m) => m?.source === "assigned" || m?.source === "main").map((m) => m.machineId));
     const approvedIds = new Set((Array.isArray(member.machines) ? member.machines : []).filter((m) => m?.source === "approved").map((m) => m.machineId));
     for (const machine of openMemberDirectory(ujk, row.directory)) {
       machines.push({

@@ -159,4 +159,36 @@ class MesaMembersTest {
         assertTrue(opened.getJSONObject(0).getBoolean("assignedToMe"))
         assertEquals("approved", opened.getJSONObject(0).getString("myDeviceStatus"))
     }
+
+    @Test
+    fun perMachineFolderSwitchesFollowTheMachineRowOverTheDefault() {
+        val grants = MesaMembers.defaultGrants()
+        assertTrue(MesaMembers.folderOn(grants, "mac-aaron-0001", "shared"))
+        assertTrue(MesaMembers.folderOn(grants, "mac-aaron-0001", "private"))
+        val off = MesaMembers.withMachineFolder(grants, "mac-aaron-0001", "private", false)
+        assertFalse(MesaMembers.folderOn(off, "mac-aaron-0001", "private"))
+        assertTrue(MesaMembers.folderOn(off, "pc-aaron-0001", "private"))
+        assertTrue(MesaMembers.folderOn(off, "mac-aaron-0001", "shared"))
+        val back = MesaMembers.withMachineFolder(off, "mac-aaron-0001", "private", true)
+        assertTrue(MesaMembers.folderOn(back, "mac-aaron-0001", "private"))
+        assertEquals(2, back.length())
+        // Shared read/write toggle never turns a switched-off folder back on.
+        val shared = MesaMembers.withSharedAccess(MesaMembers.withMachineFolder(grants, "mac-aaron-0001", "shared", false), true)
+        assertFalse(MesaMembers.folderOn(shared, "mac-aaron-0001", "shared"))
+        assertFalse(MesaMembers.grantLabels(off).contains("None"))
+    }
+
+    @Test
+    fun theMainDeviceIsTrustedByDefaultAndNotOfferedForAssignment() {
+        val member = org.json.JSONObject().put("machines", org.json.JSONArray()
+            .put(org.json.JSONObject().put("machineId", "mac-aaron-0001").put("source", "main"))
+            .put(org.json.JSONObject().put("machineId", "linux-aaron-0001").put("source", "assigned")))
+        assertEquals(setOf("mac-aaron-0001", "linux-aaron-0001"), MesaMembers.trustedMachineIds(member))
+        assertEquals(setOf("linux-aaron-0001"), MesaMembers.assignedMachineIds(member))
+        val machines = org.json.JSONArray()
+            .put(org.json.JSONObject().put("machineId", "mac-aaron-0001").put("displayName", "Mac").put("type", "mac").put("networkRole", "owner"))
+            .put(org.json.JSONObject().put("machineId", "linux-aaron-0001").put("displayName", "Linux").put("type", "linux").put("networkRole", "owner"))
+        assertEquals(listOf("linux-aaron-0001"), MesaMembers.assignableMachines(machines, member).map { it.getString("machineId") })
+        assertEquals("mac-aaron-0001", MesaMembers.mainDeviceId(org.json.JSONObject().put("mainDevice", org.json.JSONObject().put("machineId", "mac-aaron-0001"))))
+    }
 }

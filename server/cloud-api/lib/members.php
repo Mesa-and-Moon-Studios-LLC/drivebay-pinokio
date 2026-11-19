@@ -93,6 +93,15 @@ function drivebay_init_members_schema(PDO $pdo) {
           PRIMARY KEY (owner_uid, member_key, machine_id)
         )"
     );
+    // The owner's main device: hosts the Shared folder and each person's private folder. Computers only.
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS drivebay_network_settings (
+          owner_uid $t NOT NULL,
+          main_machine_id $key NOT NULL,
+          updated_at $dt NOT NULL,
+          PRIMARY KEY (owner_uid)
+        )"
+    );
     $pdo->exec(
         "CREATE TABLE IF NOT EXISTS drivebay_user_join_wraps (
           owner_uid $t NOT NULL,
@@ -320,6 +329,13 @@ function drivebay_upsert_grant(PDO $pdo, $ownerUid, $memberKey, $grant) {
         $kind = 'private';
     }
     $access = (($grant['access'] ?? 'ro') === 'rw') ? 'rw' : 'ro';
+    if (($grant['access'] ?? '') === 'none') {
+        // "Off on this machine": only the Shared or private folder, and only for one machine. Nothing is deleted.
+        if ($machineId === '*' || ($kind !== 'shared' && $kind !== 'private')) {
+            return false;
+        }
+        $access = 'none';
+    }
     if ($kind === 'shared' && !isset($grant['access'])) {
         $access = 'ro';
     }
@@ -359,7 +375,7 @@ function drivebay_list_grants(PDO $pdo, $ownerUid, $memberKey) {
             'machineId' => $row['machine_id'],
             'path' => $row['path'],
             'kind' => $row['kind'],
-            'access' => $row['access'] === 'rw' ? 'rw' : 'ro',
+            'access' => $row['access'] === 'rw' ? 'rw' : ($row['access'] === 'none' ? 'none' : 'ro'),
             'remoteAccess' => ((int) $row['remote_access']) === 1,
         );
     }
@@ -442,14 +458,100 @@ function drivebay_list_member_machines(PDO $pdo, $ownerUid, $memberKey) {
 }
 
 /** Machine ids this owner has signed in (their own login). Only these can be assigned. */
+/** True for phones and tablets. Those are places a person signs in from, never hosts. */
+function drivebay_is_phone_type($type) {
+    return (bool) preg_match('/phone|android|ios|ipad|tablet|mobile/i', (string) $type);
+}
+
+/**
+ * The owner's main device. Stored choice first (only while it is still one of their computers). Otherwise the
+ * computer that approved the earliest person, otherwise the first computer by name. Never a phone.
+ * @return array{machineId: string, explicit: bool}
+ */
+function drivebay_main_device(PDO $pdo, $ownerUid) {
+    $hosts = drivebay_owner_machine_ids($pdo, $ownerUid);
+    $stmt = $pdo->prepare('SELECT main_machine_id FROM drivebay_network_settings WHERE owner_uid = ?');
+    $stmt->execute(array($ownerUid));
+    $stored = (string) $stmt->fetchColumn();
+    if ($stored !== '' && isset($hosts[$stored])) {
+        return array('machineId' => $stored, 'explicit' => true);
+    }
+    $stmt = $pdo->prepare("SELECT machine_id FROM drivebay_member_machines WHERE owner_uid = ? AND source = 'approved' ORDER BY created_at ASC, machine_id ASC");
+    $stmt->execute(array($ownerUid));
+    foreach ($stmt->fetchAll() as $row) {
+        if (isset($hosts[$row['machine_id']])) {
+            return array('machineId' => $row['machine_id'], 'explicit' => false);
+        }
+    }
+    if ($hosts) {
+        $names = array();
+        if (drivebay_table_exists($pdo, 'drivebay_machines')) {
+            $stmt = $pdo->prepare('SELECT machine_id, display_name FROM drivebay_machines WHERE uid = ? ORDER BY display_name ASC, machine_id ASC');
+            $stmt->execute(array($ownerUid));
+            foreach ($stmt->fetchAll() as $row) {
+                if (isset($hosts[$row['machine_id']])) {
+                    return array('machineId' => $row['machine_id'], 'explicit' => false);
+                }
+            }
+        }
+        $ids = array_keys($hosts);
+        sort($ids);
+        return array('machineId' => $ids[0], 'explicit' => false);
+    }
+    return array('machineId' => '', 'explicit' => false);
+}
+
+/** Owner picks the main device. Only one of their own computers; a phone or a person's device is refused. */
+function drivebay_set_main_device(PDO $pdo, $ownerUid, $machineId) {
+    $machineId = trim((string) $machineId);
+    $hosts = drivebay_owner_machine_ids($pdo, $ownerUid);
+    if (!preg_match('/^[A-Za-z0-9_-]{8,64}$/', $machineId) || !isset($hosts[$machineId])) {
+        return array('ok' => false, 'error' => 'The main device must be one of your own computers. A phone cannot be the main device.');
+    }
+    $pdo->prepare('DELETE FROM drivebay_network_settings WHERE owner_uid = ?')->execute(array($ownerUid));
+    $pdo->prepare('INSERT INTO drivebay_network_settings (owner_uid, main_machine_id, updated_at) VALUES (?, ?, ?)')
+        ->execute(array($ownerUid, $machineId, drivebay_member_now()));
+    return array('ok' => true, 'mainDevice' => drivebay_main_device($pdo, $ownerUid));
+}
+
+/**
+ * What a host or a person sees for one member's machines: the stored rows, with the main device shown as
+ * source 'main' (trusted by default there). The stored rows are unchanged.
+ */
+function drivebay_member_machines_view(PDO $pdo, $ownerUid, $memberKey) {
+    $rows = drivebay_list_member_machines($pdo, $ownerUid, $memberKey);
+    $main = drivebay_main_device($pdo, $ownerUid);
+    if ($main['machineId'] === '') {
+        return $rows;
+    }
+    $out = array();
+    foreach ($rows as $row) {
+        if ($row['machineId'] !== $main['machineId']) {
+            $out[] = $row;
+        }
+    }
+    $out[] = array('machineId' => $main['machineId'], 'source' => 'main');
+    return $out;
+}
+
 function drivebay_owner_machine_ids(PDO $pdo, $ownerUid) {
     $ids = array();
     if (drivebay_table_exists($pdo, 'drivebay_machines')) {
-        $stmt = $pdo->prepare('SELECT machine_id FROM drivebay_machines WHERE uid = ?');
+        $stmt = $pdo->prepare('SELECT machine_id, machine_type FROM drivebay_machines WHERE uid = ?');
         $stmt->execute(array($ownerUid));
         foreach ($stmt->fetchAll() as $row) {
+            // Only host computers can be assigned. A phone is somewhere a person signs in from, not a host.
+            if (drivebay_is_phone_type($row['machine_type'])) {
+                continue;
+            }
             $ids[$row['machine_id']] = true;
         }
+    }
+    // Never a person's own devices (this person's or anyone else's invited on this network).
+    $stmt = $pdo->prepare('SELECT machine_id FROM drivebay_member_devices WHERE owner_uid = ?');
+    $stmt->execute(array($ownerUid));
+    foreach ($stmt->fetchAll() as $row) {
+        unset($ids[$row['machine_id']]);
     }
     return $ids;
 }
@@ -474,7 +576,7 @@ function drivebay_set_member_machines(PDO $pdo, $ownerUid, $memberKey, $machineI
     foreach ($machineIds as $id) {
         $id = trim((string) $id);
         if (!preg_match('/^[A-Za-z0-9_-]{8,64}$/', $id) || !isset($own[$id])) {
-            return array('ok' => false, 'error' => 'One of those machines is not on your login.');
+            return array('ok' => false, 'error' => 'Pick only your own computers. Phones and invited people\'s devices cannot be assigned.');
         }
         $want[$id] = true;
     }
@@ -487,9 +589,10 @@ function drivebay_set_member_machines(PDO $pdo, $ownerUid, $memberKey, $machineI
     }
     $pdo->prepare("DELETE FROM drivebay_member_machines WHERE owner_uid = ? AND member_key = ? AND source = 'assigned'")
         ->execute(array($ownerUid, $memberKey));
+    $mainId = drivebay_main_device($pdo, $ownerUid)['machineId'];
     foreach (array_keys($want) as $id) {
-        if (isset($approved[$id])) {
-            continue; // already trusted there; nothing to add
+        if (isset($approved[$id]) || $id === $mainId) {
+            continue; // already trusted there (approved, or the main device); nothing to add
         }
         $pdo->prepare("INSERT INTO drivebay_member_machines (owner_uid, member_key, machine_id, source, created_at) VALUES (?, ?, ?, 'assigned', ?)")
             ->execute(array($ownerUid, $memberKey, $id, drivebay_member_now()));
@@ -937,8 +1040,9 @@ function drivebay_lookup_membership(PDO $pdo, $ownerUid, $input) {
     return array(
         'ok' => true,
         'role' => 'user',
-        'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $ownerUid, $row['member_key']), array(), drivebay_list_member_machines($pdo, $ownerUid, $row['member_key'])),
-        'machines' => drivebay_list_member_machines($pdo, $ownerUid, $row['member_key']),
+        'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $ownerUid, $row['member_key']), array(), drivebay_member_machines_view($pdo, $ownerUid, $row['member_key'])),
+        'machines' => drivebay_member_machines_view($pdo, $ownerUid, $row['member_key']),
+        'mainMachineId' => drivebay_main_device($pdo, $ownerUid)['machineId'],
         'device' => $device ? array(
             'machineId' => $device['machine_id'],
             'memberKey' => $device['member_key'],
@@ -959,7 +1063,7 @@ function drivebay_owner_people(PDO $pdo, $ownerUid) {
             $row,
             drivebay_list_grants($pdo, $ownerUid, $row['member_key']),
             drivebay_list_member_devices($pdo, $ownerUid, $row['member_key']),
-            drivebay_list_member_machines($pdo, $ownerUid, $row['member_key'])
+            drivebay_member_machines_view($pdo, $ownerUid, $row['member_key'])
         );
     }
     $limit = drivebay_network_device_limit($pdo, $ownerUid);
@@ -973,6 +1077,7 @@ function drivebay_owner_people(PDO $pdo, $ownerUid) {
         'directory' => drivebay_list_member_directory($pdo, $ownerUid),
         'deviceCount' => $count,
         'deviceLimit' => $limit,
+        'mainDevice' => drivebay_main_device($pdo, $ownerUid),
     );
 }
 
@@ -987,7 +1092,7 @@ function drivebay_member_people(PDO $pdo, $user) {
         }
         $memberships[] = array(
             'ownerUid' => $row['owner_uid'],
-            'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $row['owner_uid'], $row['member_key']), drivebay_list_member_devices($pdo, $row['owner_uid'], $row['member_key']), drivebay_list_member_machines($pdo, $row['owner_uid'], $row['member_key'])),
+            'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $row['owner_uid'], $row['member_key']), drivebay_list_member_devices($pdo, $row['owner_uid'], $row['member_key']), drivebay_member_machines_view($pdo, $row['owner_uid'], $row['member_key'])),
             'wraps' => drivebay_list_user_join_wraps($pdo, $row['owner_uid'], array('passphrase')),
             'directory' => $row['status'] === 'active' ? drivebay_list_member_directory($pdo, $row['owner_uid']) : array(),
         );
@@ -1028,6 +1133,20 @@ function drivebay_members_handle(PDO $pdo, $user, $method, $body = array(), $que
             return array('status' => 400, 'body' => array('ok' => false, 'error' => 'That is your own account. Invite someone else, or sign in on the other device with this account.'));
         }
         $result = drivebay_invite_member($pdo, $uid, $body['email'] ?? '', $body['provider'] ?? '');
+        if (!empty($result['ok'])) {
+            // The computer that sends the first invite becomes the main device, unless one was chosen already.
+            $from = trim((string) ($body['machineId'] ?? ''));
+            $stmt = $pdo->prepare('SELECT 1 FROM drivebay_network_settings WHERE owner_uid = ?');
+            $stmt->execute(array($uid));
+            if ($from !== '' && !$stmt->fetchColumn()) {
+                drivebay_set_main_device($pdo, $uid, $from);
+            }
+            $result['mainDevice'] = drivebay_main_device($pdo, $uid);
+        }
+        return array('status' => !empty($result['ok']) ? 200 : 400, 'body' => $result);
+    }
+    if ($action === 'set-main-device') {
+        $result = drivebay_set_main_device($pdo, $uid, $body['machineId'] ?? '');
         return array('status' => !empty($result['ok']) ? 200 : 400, 'body' => $result);
     }
     if ($action === 'accept') {

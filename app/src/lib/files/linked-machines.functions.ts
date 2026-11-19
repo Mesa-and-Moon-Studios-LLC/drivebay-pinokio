@@ -97,7 +97,7 @@ export const getLinkedStatus = createServerFn({ method: "GET" })
         placeName: explorerStatus.placeName,
         needsAdmin: explorerStatus.needsAdmin === true,
       },
-      people,
+      people: { ...people, mainDevice: cloudPeople?.mainDevice || null },
       edition: await editionSummary(),
     };
   });
@@ -366,6 +366,54 @@ export const saveLinkedPersonMachines = createServerFn({ method: "POST" })
       : { ok: false as const, message: result.error || "Could not save which machines this person can use." };
   });
 
+export const saveLinkedMainDevice = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ machineId: z.string().min(8).max(64) }))
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const result = await people.setMainDevice(home, data.machineId);
+    return result.ok
+      ? { ok: true as const, mainDevice: result.mainDevice }
+      : { ok: false as const, message: result.error || "Could not change the main device." };
+  });
+
+/** Starts moving (or starting fresh) the network folders onto THIS computer, then makes it the main device. Progress: getLinkedMoveStatus. */
+export const startLinkedMainMove = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ mode: z.enum(["move", "empty"]) }))
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const store = await import("./linked-store.mjs");
+    const people = await import("./linked-members.mjs");
+    const move = await import("./linked-move.mjs");
+    const selfId = store.loadIdentity(home)?.machineId || "";
+    if (!selfId) return { ok: false as const, message: "This computer has not registered yet." };
+    const cloud = await people.fetchPeople(home).catch(() => null);
+    const current = String(cloud?.mainDevice?.machineId || "");
+    if (!cloud?.ok) return { ok: false as const, message: "Sign in to Mesa and Moon first." };
+    if (current === selfId) return { ok: false as const, message: "This computer is already the main device." };
+    const names = await (await import("./linked-cloud.mjs")).fetchMachines(home).catch(() => null);
+    const sourceName = (names?.machines || []).find((row: { machineId: string }) => row.machineId === current)?.displayName || "the old main device";
+    // Runs in the background; the page polls the status.
+    void move.runMainDeviceMove(home, {
+      mode: data.mode,
+      sourceId: current,
+      sourceName,
+      setMain: (id: string) => people.setMainDevice(home, id),
+      resolveSource: async (id: string) => move.sourceFromLinks(home, id),
+    }).catch(() => {});
+    return { ok: true as const };
+  });
+
+export const getLinkedMoveStatus = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async () => {
+    const home = await adminHome();
+    const move = await import("./linked-move.mjs");
+    return { status: move.publicMoveStatus(home) };
+  });
+
 export const setLinkedUserJoinPassword = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(z.object({ password: z.string().min(8).max(200) }))
@@ -389,7 +437,7 @@ export const saveLinkedPersonGrants = createServerFn({ method: "POST" })
           machineId: z.string().min(1).max(64).optional(),
           path: z.string().min(1).max(4000),
           kind: z.enum(["shared", "private", "custom", "drive"]).optional(),
-          access: z.enum(["ro", "rw"]),
+          access: z.enum(["ro", "rw", "none"]),
           remoteAccess: z.boolean().optional(),
           name: z.string().max(80).optional(),
         }),

@@ -45,7 +45,10 @@ object MesaMembers {
         for (i in 0 until grants.length()) {
             val row = grants.getJSONObject(i)
             val shared = row.optString("kind") == "shared" || row.optString("path") == "shared"
-            if (shared) {
+            if (shared && row.optString("access") == "none") {
+                hadShared = true // switched off on one machine: leave it off
+                next.put(JSONObject(row.toString()))
+            } else if (shared) {
                 hadShared = true
                 next.put(JSONObject(row.toString()).put("access", if (write) "rw" else "ro"))
             } else {
@@ -131,8 +134,10 @@ object MesaMembers {
                 "private" -> "My folder"
                 else -> row.optString("name").ifBlank { row.optString("path") }.ifBlank { "Folder" }
             }
+            if (row.optString("access") == "none") continue
             val access = if (row.optString("access") == "rw") "read and write" else "read only"
-            parts.add("$name ($access)")
+            val label = "$name ($access)"
+            if (label !in parts) parts.add(label)
         }
         return parts.joinToString(", ")
     }
@@ -140,6 +145,70 @@ object MesaMembers {
     fun hasInvites(people: JSONObject?): Boolean {
         val memberships = people?.optJSONArray("memberships") ?: return false
         return memberships.length() > 0
+    }
+
+    /** Whether Shared or the private folder is on for this person on one machine (a machine row beats the all-machines row). */
+    fun folderOn(grants: JSONArray, machineId: String, kind: String): Boolean {
+        var own: JSONObject? = null
+        var all: JSONObject? = null
+        for (i in 0 until grants.length()) {
+            val row = grants.optJSONObject(i) ?: continue
+            if (row.optString("kind") != kind && row.optString("path") != kind) continue
+            val id = row.optString("machineId").ifBlank { "*" }
+            if (id == machineId) own = row else if (id == "*") all = row
+        }
+        val row = own ?: all
+        return row != null && row.optString("access") != "none"
+    }
+
+    /** Switch Shared or the private folder on or off for one machine. Off hides it there; nothing is deleted. */
+    fun withMachineFolder(grants: JSONArray, machineId: String, kind: String, on: Boolean): JSONArray {
+        val source = if (grants.length() == 0) defaultGrants() else grants
+        val next = JSONArray()
+        var allOn = false
+        var remote = false
+        for (i in 0 until source.length()) {
+            val row = source.getJSONObject(i)
+            if (row.optBoolean("remoteAccess")) remote = true
+            val isKind = row.optString("kind") == kind || row.optString("path") == kind
+            val id = row.optString("machineId").ifBlank { "*" }
+            if (isKind && id == machineId) continue
+            if (isKind && id == "*" && row.optString("access") != "none") allOn = true
+            next.put(JSONObject(row.toString()))
+        }
+        if (on && allOn) return next
+        next.put(
+            JSONObject().put("machineId", machineId).put("path", kind).put("kind", kind)
+                .put("access", if (!on) "none" else if (kind == "shared") "ro" else "rw").put("remoteAccess", remote),
+        )
+        return next
+    }
+
+    fun mainDeviceId(people: JSONObject?): String = people?.optJSONObject("mainDevice")?.optString("machineId").orEmpty()
+
+    fun setMainDevice(cloudApi: String, token: String, machineId: String): Result =
+        request("POST", "$cloudApi/members.php", token, JSONObject().put("action", "set-main-device").put("machineId", machineId))
+
+    /** Machine ids this person's approved devices are trusted on without a second approval: assigned ones and the main device. */
+    fun trustedMachineIds(member: JSONObject?): Set<String> {
+        val rows = member?.optJSONArray("machines") ?: return emptySet()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val source = row.optString("source")
+            if ((source == "assigned" || source == "main") && row.optString("machineId").isNotBlank()) out.add(row.optString("machineId"))
+        }
+        return out
+    }
+
+    fun mainMachineIds(member: JSONObject?): Set<String> {
+        val rows = member?.optJSONArray("machines") ?: return emptySet()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("source") == "main" && row.optString("machineId").isNotBlank()) out.add(row.optString("machineId"))
+        }
+        return out
     }
 
     /** Machine ids the owner assigned this person to (not the machine that approved them). */
@@ -175,7 +244,7 @@ object MesaMembers {
 
     /** Machines the owner can assign: computers only, not the one that already approved this person. */
     fun assignableMachines(machines: JSONArray, member: JSONObject?): List<JSONObject> {
-        val approved = approvedMachineIds(member)
+        val approved = approvedMachineIds(member) + mainMachineIds(member)
         val out = mutableListOf<JSONObject>()
         for (i in 0 until machines.length()) {
             val row = machines.optJSONObject(i) ?: continue
@@ -211,7 +280,7 @@ object MesaMembers {
             if (directory.length() == 0) continue
             val opened = MesaVault.openMachines(ujk, directory)
             val labels = grantLabels(member.optJSONArray("grants") ?: defaultGrants())
-            val assigned = assignedMachineIds(member)
+            val assigned = trustedMachineIds(member)
             val deviceStatus = deviceStatusFor(member, selfId)
             for (j in 0 until opened.length()) {
                 val machine = opened.getJSONObject(j)

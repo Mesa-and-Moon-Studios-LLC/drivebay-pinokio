@@ -19,6 +19,9 @@ import {
   revokeLinkedGrant,
   saveLinkedPersonGrants,
   saveLinkedPersonMachines,
+  saveLinkedMainDevice,
+  startLinkedMainMove,
+  getLinkedMoveStatus,
   saveLinkedShares,
   saveMesaSession,
   setLinkedExplorerVisible,
@@ -46,7 +49,7 @@ const SIGNED_IN_KEY = "mesa-signed-in-at";
 export const SIGN_IN_SETUP_HINT = "Sign-in is not set up on this machine yet. Open Settings, Advanced, Sign-in setup.";
 
 type ShareRow = { path: string; access: "ro" | "rw"; name?: string };
-type PersonGrant = { machineId?: string; path: string; kind?: "shared" | "private" | "custom" | "drive"; access: "ro" | "rw"; remoteAccess?: boolean; name?: string };
+type PersonGrant = { machineId?: string; path: string; kind?: "shared" | "private" | "custom" | "drive"; access: "ro" | "rw" | "none"; remoteAccess?: boolean; name?: string };
 type MachineRow = {
   machineId: string;
   displayName: string;
@@ -92,7 +95,7 @@ type Status = {
       keepFolder?: boolean;
       grants?: PersonGrant[];
       devices?: { machineId: string; displayName: string; status: string }[];
-      machines?: { machineId: string; source: "approved" | "assigned" }[];
+      machines?: { machineId: string; source: "approved" | "assigned" | "main" }[];
     }[];
     memberships?: {
       ownerUid: string;
@@ -107,6 +110,7 @@ type Status = {
       };
     }[];
     unlockedOwnerUids?: string[];
+    mainDevice?: { machineId: string; explicit?: boolean } | null;
     deviceCount?: number;
     deviceLimit?: number;
   };
@@ -729,6 +733,157 @@ type PeopleProps = {
   onDone: () => void;
 };
 
+const PHONE_LIKE = /phone|android|ios|ipad|tablet|mobile/i;
+
+/** Shared / the private folder on one machine: a row for that machine beats the all-machines row. */
+function folderOnFor(grants: PersonGrant[], machineId: string, kind: "shared" | "private"): boolean {
+  const rows = grants.filter((row) => row.kind === kind || row.path === kind);
+  const row = rows.find((item) => (item.machineId || "*") === machineId) || rows.find((item) => (item.machineId || "*") === "*");
+  return !!row && row.access !== "none";
+}
+
+/** Switch Shared or the private folder on or off for one machine. Off keeps the data; it only hides the folder there. */
+function withMachineFolder(grants: PersonGrant[], machineId: string, kind: "shared" | "private", on: boolean): PersonGrant[] {
+  const rest = grants.filter((row) => !((row.kind === kind || row.path === kind) && (row.machineId || "*") === machineId));
+  const all = rest.find((row) => (row.kind === kind || row.path === kind) && (row.machineId || "*") === "*");
+  const remote = grants.some((row) => row.remoteAccess);
+  const allOn = !!all && all.access !== "none";
+  if (on && allOn) return rest;
+  if (on) return [...rest, { path: kind, kind, access: kind === "shared" ? "ro" : "rw", machineId, remoteAccess: remote }];
+  return [...rest, { path: kind, kind, access: "none", machineId, remoteAccess: remote }];
+}
+
+type MoveStatus = { id: string; mode: string; phase: string; sourceName: string; total: number; done: number; bytes: number; totalBytes: number; error: string; note: string; oldRemoved: boolean } | null;
+
+const PHASES: Record<string, string> = {
+  starting: "Starting",
+  listing: "Reading the old main device",
+  copying: "Copying",
+  verifying: "Checking every file",
+  merging: "Putting the folders in place",
+  switching: "Switching the main device",
+  "removing-old": "Deleting the old copy",
+  done: "Done",
+  failed: "Stopped",
+};
+
+/** The main device holds the Shared folder and each person's private folder. A computer only, never a phone. */
+function MainDevicePanel({ mainId, explicit, hosts, selfId, busy, setBusy, onDone }: { mainId: string; explicit: boolean; hosts: MachineRow[]; selfId: string; busy: boolean; setBusy: (value: boolean) => void; onDone: () => void }) {
+  const [pick, setPick] = useState("");
+  const [move, setMove] = useState<MoveStatus>(null);
+  const chosen = pick || mainId;
+  const nameOf = (id: string) => hosts.find((row) => row.machineId === id)?.displayName || "that computer";
+  const running = !!move && !["done", "failed"].includes(move.phase);
+
+  useEffect(() => {
+    let alive = true;
+    const tick = () =>
+      void getLinkedMoveStatus().then((res) => {
+        if (!alive) return;
+        setMove((prev) => {
+          if (prev && !["done", "failed"].includes(prev.phase) && res.status && ["done", "failed"].includes(res.status.phase)) onDone();
+          return res.status as MoveStatus;
+        });
+      }).catch(() => {});
+    tick();
+    const timer = setInterval(tick, running ? 1500 : 8000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!hosts.length) return null;
+  const changing = chosen !== mainId;
+  const here = chosen === selfId;
+  const start = (mode: "move" | "empty") => {
+    const old = nameOf(mainId);
+    const ok = window.confirm(
+      mode === "move"
+        ? `Move the Shared folder and every person's private folder from ${old} to this computer?\n\nThey are copied here and every file is checked. Only after everything checks out does ${old} stop being the main device and its copy get DELETED. If anything fails, nothing is deleted and ${old} stays the main device.`
+        : `Make this computer the main device with EMPTY folders?\n\nA new empty Shared folder and an empty private folder for each person are created here. The folders on ${old} are not deleted, but they are no longer shared.`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    void startLinkedMainMove({ data: { mode } })
+      .then((res) => {
+        if (!res.ok) toast.error(res.message || "Could not start.");
+        else toast.success(mode === "move" ? "Moving the folders. Keep this window open." : "Switching to empty folders.");
+      })
+      .catch((err: Error) => toast.error(err.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="space-y-2 rounded-md border border-border p-2 text-xs" data-testid="main-device-panel">
+      <p className="text-sm text-fg">
+        Main device: <span className="font-medium">{nameOf(mainId)}</span>{" "}
+        <span className="rounded bg-bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-fg-muted">Main device</span>
+      </p>
+      <p className="text-fg-muted">
+        It holds the one Shared folder everyone you invite sees, plus a private folder for each person. People you invite are trusted here by default.
+        Other machines are opt-in below. Only a computer can be the main device, never a phone.
+        {explicit ? "" : " This one was picked for you. Choose a different one any time."}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <select className="rounded-md border border-border bg-bg px-2 py-1 text-xs" value={chosen} disabled={busy || running} onChange={(event) => setPick(event.target.value)} aria-label="Main device">
+          {hosts.map((row) => (
+            <option key={row.machineId} value={row.machineId}>
+              {row.displayName || "Computer"}
+              {row.self ? " (this computer)" : ""}
+              {row.machineId === mainId ? " - main" : ""}
+            </option>
+          ))}
+        </select>
+        {changing && here ? (
+          <>
+            <Button type="button" size="sm" disabled={busy || running} onClick={() => start("move")}>Move folders here</Button>
+            <Button type="button" size="sm" variant="outline" disabled={busy || running} onClick={() => start("empty")}>Start with empty folders</Button>
+          </>
+        ) : null}
+        {changing && !here ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy || running}
+            onClick={() => {
+              if (!window.confirm(`Make ${nameOf(chosen)} the main device?\n\nNo folders move automatically. To move the folders there, or start with empty ones, open DriveBay on ${nameOf(chosen)} and choose it here instead. Until then people see no Shared folder or private folder on ${nameOf(chosen)}.`)) return;
+              setBusy(true);
+              void saveLinkedMainDevice({ data: { machineId: chosen } })
+                .then((res) => {
+                  if (!res.ok) toast.error(res.message || "Could not change the main device.");
+                  else {
+                    toast.success(`${nameOf(chosen)} is now the main device.`);
+                    setPick("");
+                    onDone();
+                  }
+                })
+                .catch((err: Error) => toast.error(err.message))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Set as main device only
+          </Button>
+        ) : null}
+      </div>
+      {changing && !here ? <p className="text-fg-muted">To move the folders or start empty, do it on {nameOf(chosen)}: open DriveBay there, Settings, My devices, People.</p> : null}
+      {move && move.phase ? (
+        <div className="space-y-1" data-testid="main-device-move-status">
+          <p className={move.phase === "failed" ? "text-red-500" : "text-fg"}>
+            {PHASES[move.phase] || move.phase}
+            {move.phase === "copying" && move.total ? `: ${move.done} of ${move.total} files` : ""}
+          </p>
+          {running && move.total ? (
+            <div className="h-1.5 w-full overflow-hidden rounded bg-bg-muted"><div className="h-full bg-current" style={{ width: `${Math.min(100, Math.round((move.done / move.total) * 100))}%` }} /></div>
+          ) : null}
+          {move.error ? <p className="text-red-500">{move.error}</p> : null}
+          {move.note ? <p className="text-fg-muted">{move.note}</p> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultReady, busy, setBusy, onDone }: PeopleProps) {
   const [email, setEmail] = useState("");
   const [provider, setProvider] = useState("");
@@ -736,7 +891,9 @@ function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultRe
   const [folderPath, setFolderPath] = useState<Record<string, string>>({});
   const [folderMachine, setFolderMachine] = useState<Record<string, string>>({});
   const members = people?.members || [];
-  const ownMachines = machines.filter((row) => row.networkRole !== "user");
+  // Only your own host computers: never phones, and never an invited person's devices.
+  const memberDeviceIds = new Set(members.flatMap((member) => (member.devices || []).map((device) => device.machineId)));
+  const ownMachines = machines.filter((row) => row.networkRole !== "user" && !PHONE_LIKE.test(row.type || "") && !memberDeviceIds.has(row.machineId));
   const machineName = (id?: string) => (!id || id === "*" ? "All machines they can use" : ownMachines.find((row) => row.machineId === id)?.displayName || "One machine");
 
   function run<T extends { ok: boolean; message?: string }>(work: Promise<T>, okMessage?: string) {
@@ -843,12 +1000,22 @@ function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultRe
             </p>
           ) : null}
 
+          <MainDevicePanel
+            mainId={people?.mainDevice?.machineId || ""}
+            explicit={people?.mainDevice?.explicit === true}
+            hosts={ownMachines}
+            selfId={selfId}
+            busy={busy}
+            setBusy={setBusy}
+            onDone={onDone}
+          />
+
           {members.length === 0 ? (
             <p className="text-xs text-fg-muted">No one has been invited yet.</p>
           ) : (
             members.map((member) => {
               const grants = currentGrants(member);
-              const shared = grants.find((row) => row.kind === "shared" || row.path === "shared");
+              const shared = grants.find((row) => (row.kind === "shared" || row.path === "shared") && (row.machineId || "*") === "*");
               const remote = grants.some((row) => row.remoteAccess);
               const extras = grants.filter((row) => row.kind !== "shared" && row.kind !== "private" && row.path !== "shared" && row.path !== "private");
               return (
@@ -870,7 +1037,7 @@ function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultRe
                         disabled={busy || member.status === "revoked"}
                         onChange={(event) => {
                           const next = grants.map((row) =>
-                            row.kind === "shared" || row.path === "shared"
+                            (row.kind === "shared" || row.path === "shared") && row.access !== "none"
                               ? { ...row, access: event.target.checked ? ("rw" as const) : ("ro" as const) }
                               : row,
                           );
@@ -900,12 +1067,15 @@ function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultRe
                     ) : (
                       ownMachines.map((machine) => {
                         const entry = (member.machines || []).find((row) => row.machineId === machine.machineId);
+                        const isMain = entry?.source === "main" || machine.machineId === people?.mainDevice?.machineId;
                         const approvedHere =
+                          isMain ||
                           entry?.source === "approved" ||
                           (machine.machineId === selfId && userGrants.some((grant) => grant.role === "user" && grant.memberKey === member.memberKey && grant.assigned !== true));
                         const assigned = !approvedHere && (entry?.source === "assigned" || (machine.machineId === selfId && userGrants.some((grant) => grant.memberKey === member.memberKey && grant.assigned === true)));
                         return (
-                          <label key={machine.machineId} className="flex items-center gap-2 text-fg-muted">
+                          <div key={machine.machineId} className="space-y-1">
+                          <label className="flex items-center gap-2 text-fg-muted">
                             <input
                               type="checkbox"
                               className="accent-current"
@@ -924,11 +1094,41 @@ function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultRe
                               {machine.displayName || "Machine"}
                               {machine.self ? " (this computer)" : ""}
                             </span>
-                            {approvedHere ? <span className="text-fg-muted">Approved here, locked</span> : assigned ? <span className="text-fg-muted">Assigned</span> : null}
+                            {isMain ? <span className="text-fg-muted">Main device, trusted by default</span> : approvedHere ? <span className="text-fg-muted">Approved here, locked</span> : assigned ? <span className="text-fg-muted">Assigned</span> : null}
                           </label>
+                          {approvedHere || assigned ? (
+                            <div className="ml-6 flex flex-wrap items-center gap-3 text-fg-muted" data-testid={`member-folders-${member.memberKey}-${machine.machineId}`}>
+                              {(["shared", "private"] as const).map((kind) => (
+                                <label key={kind} className="flex items-center gap-1">
+                                  <input
+                                    type="checkbox"
+                                    className="accent-current"
+                                    checked={folderOnFor(grants, machine.machineId, kind)}
+                                    disabled={busy || member.status === "revoked"}
+                                    onChange={(event) =>
+                                      run(
+                                        saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: withMachineFolder(grants, machine.machineId, kind, event.target.checked) } }),
+                                        `${kind === "shared" ? "Shared folder" : "Private folder"} is ${event.target.checked ? "on" : "off"} for ${member.email} on ${machine.displayName}.${event.target.checked ? "" : " Nothing was deleted."}`,
+                                      )
+                                    }
+                                  />
+                                  {kind === "shared" ? "Shared folder" : "Their private folder"}
+                                </label>
+                              ))}
+                            </div>
+                          ) : null}
+                          </div>
                         );
                       })
                     )}
+                    {member.devices?.length ? (
+                      <p className="text-fg-muted" data-testid={`member-devices-${member.memberKey}`}>
+                        Their devices: {member.devices.map((device) => `${device.displayName || "Device"} (${device.status})`).join(", ")}. These are where they sign in. They are not machines you assign.
+                      </p>
+                    ) : null}
+                    <p className="text-fg-muted">
+                      Turning off Their private folder on a machine hides it there; nothing is deleted.
+                    </p>
                     <p className="text-fg-muted">
                       A person&apos;s device is trusted only on the machine that approved it. Tick another machine to trust it there too,
                       with the same folders. Untick to take it away on that machine&apos;s next request. They never get whole drives unless you grant one.
