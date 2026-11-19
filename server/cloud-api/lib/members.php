@@ -80,6 +80,19 @@ function drivebay_init_members_schema(PDO $pdo) {
           PRIMARY KEY (owner_uid, member_key, machine_id, path)
         )"
     );
+    // Which of the owner's machines a member's devices may use. 'approved' rows are written by the machine that
+    // approved the member's device (informational, locked in the UI). 'assigned' rows are the owner's choice:
+    // that machine accepts the member's registered devices without a second approval.
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS drivebay_member_machines (
+          owner_uid $t NOT NULL,
+          member_key $key NOT NULL,
+          machine_id $key NOT NULL,
+          source $t NOT NULL DEFAULT 'assigned',
+          created_at $dt NOT NULL,
+          PRIMARY KEY (owner_uid, member_key, machine_id)
+        )"
+    );
     $pdo->exec(
         "CREATE TABLE IF NOT EXISTS drivebay_user_join_wraps (
           owner_uid $t NOT NULL,
@@ -365,7 +378,7 @@ function drivebay_replace_grants(PDO $pdo, $ownerUid, $memberKey, $grants) {
     return $ok;
 }
 
-function drivebay_member_row_out($row, $grants = array(), $devices = array()) {
+function drivebay_member_row_out($row, $grants = array(), $devices = array(), $machines = array()) {
     return array(
         'memberKey' => $row['member_key'],
         'email' => $row['email'],
@@ -379,6 +392,7 @@ function drivebay_member_row_out($row, $grants = array(), $devices = array()) {
         'revokedAt' => $row['revoked_at'],
         'grants' => $grants,
         'devices' => $devices,
+        'machines' => $machines,
     );
 }
 
@@ -410,6 +424,101 @@ function drivebay_list_member_devices(PDO $pdo, $ownerUid, $memberKey = null) {
         );
     }
     return $out;
+}
+
+function drivebay_list_member_machines(PDO $pdo, $ownerUid, $memberKey) {
+    $stmt = $pdo->prepare(
+        'SELECT machine_id, source FROM drivebay_member_machines WHERE owner_uid = ? AND member_key = ? ORDER BY machine_id'
+    );
+    $stmt->execute(array($ownerUid, $memberKey));
+    $out = array();
+    foreach ($stmt->fetchAll() as $row) {
+        $out[] = array(
+            'machineId' => $row['machine_id'],
+            'source' => $row['source'] === 'approved' ? 'approved' : 'assigned',
+        );
+    }
+    return $out;
+}
+
+/** Machine ids this owner has signed in (their own login). Only these can be assigned. */
+function drivebay_owner_machine_ids(PDO $pdo, $ownerUid) {
+    $ids = array();
+    if (drivebay_table_exists($pdo, 'drivebay_machines')) {
+        $stmt = $pdo->prepare('SELECT machine_id FROM drivebay_machines WHERE uid = ?');
+        $stmt->execute(array($ownerUid));
+        foreach ($stmt->fetchAll() as $row) {
+            $ids[$row['machine_id']] = true;
+        }
+    }
+    return $ids;
+}
+
+/**
+ * Owner picks the extra machines a member's devices may use. The machine that approved them stays
+ * (source 'approved') and cannot be changed here. An empty list returns to the default.
+ */
+function drivebay_set_member_machines(PDO $pdo, $ownerUid, $memberKey, $machineIds) {
+    $member = drivebay_find_member($pdo, $ownerUid, $memberKey);
+    if (!$member) {
+        return array('ok' => false, 'error' => 'That person is not on this network.');
+    }
+    if ($member['status'] === 'revoked') {
+        return array('ok' => false, 'error' => 'That person was removed.');
+    }
+    if (!is_array($machineIds) || count($machineIds) > 200) {
+        return array('ok' => false, 'error' => 'Pick machines from your list.');
+    }
+    $own = drivebay_owner_machine_ids($pdo, $ownerUid);
+    $want = array();
+    foreach ($machineIds as $id) {
+        $id = trim((string) $id);
+        if (!preg_match('/^[A-Za-z0-9_-]{8,64}$/', $id) || !isset($own[$id])) {
+            return array('ok' => false, 'error' => 'One of those machines is not on your login.');
+        }
+        $want[$id] = true;
+    }
+    $existing = drivebay_list_member_machines($pdo, $ownerUid, $memberKey);
+    $approved = array();
+    foreach ($existing as $row) {
+        if ($row['source'] === 'approved') {
+            $approved[$row['machineId']] = true;
+        }
+    }
+    $pdo->prepare("DELETE FROM drivebay_member_machines WHERE owner_uid = ? AND member_key = ? AND source = 'assigned'")
+        ->execute(array($ownerUid, $memberKey));
+    foreach (array_keys($want) as $id) {
+        if (isset($approved[$id])) {
+            continue; // already trusted there; nothing to add
+        }
+        $pdo->prepare("INSERT INTO drivebay_member_machines (owner_uid, member_key, machine_id, source, created_at) VALUES (?, ?, ?, 'assigned', ?)")
+            ->execute(array($ownerUid, $memberKey, $id, drivebay_member_now()));
+    }
+    return array('ok' => true, 'machines' => drivebay_list_member_machines($pdo, $ownerUid, $memberKey));
+}
+
+/** The approving machine tells the cloud it trusts this member's device. Informational; never grants access elsewhere. */
+function drivebay_note_member_machine($pdo, $ownerUid, $memberKey, $machineId, $approved) {
+    $member = drivebay_find_member($pdo, $ownerUid, $memberKey);
+    if (!$member) {
+        return array('ok' => false, 'error' => 'That person is not on this network.');
+    }
+    $machineId = trim((string) $machineId);
+    if (!preg_match('/^[A-Za-z0-9_-]{8,64}$/', $machineId)) {
+        return array('ok' => false, 'error' => 'Machine id is invalid.');
+    }
+    if ($approved) {
+        $stmt = $pdo->prepare('SELECT source FROM drivebay_member_machines WHERE owner_uid = ? AND member_key = ? AND machine_id = ?');
+        $stmt->execute(array($ownerUid, $memberKey, $machineId));
+        if (!$stmt->fetchColumn()) {
+            $pdo->prepare("INSERT INTO drivebay_member_machines (owner_uid, member_key, machine_id, source, created_at) VALUES (?, ?, ?, 'approved', ?)")
+                ->execute(array($ownerUid, $memberKey, $machineId, drivebay_member_now()));
+        }
+    } else {
+        $pdo->prepare("DELETE FROM drivebay_member_machines WHERE owner_uid = ? AND member_key = ? AND machine_id = ? AND source = 'approved'")
+            ->execute(array($ownerUid, $memberKey, $machineId));
+    }
+    return array('ok' => true, 'machines' => drivebay_list_member_machines($pdo, $ownerUid, $memberKey));
 }
 
 function drivebay_find_member(PDO $pdo, $ownerUid, $memberKey) {
@@ -656,6 +765,8 @@ function drivebay_remove_member(PDO $pdo, $ownerUid, $memberKey, $keepFolder = t
     $stmt->execute(array(drivebay_member_now(), $keep, $ownerUid, $memberKey));
     $pdo->prepare("UPDATE drivebay_member_devices SET status = 'revoked' WHERE owner_uid = ? AND member_key = ?")
         ->execute(array($ownerUid, $memberKey));
+    $pdo->prepare('DELETE FROM drivebay_member_machines WHERE owner_uid = ? AND member_key = ?')
+        ->execute(array($ownerUid, $memberKey));
     return array('ok' => true, 'keepFolder' => $keep === 1, 'memberKey' => $memberKey);
 }
 
@@ -826,9 +937,11 @@ function drivebay_lookup_membership(PDO $pdo, $ownerUid, $input) {
     return array(
         'ok' => true,
         'role' => 'user',
-        'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $ownerUid, $row['member_key'])),
+        'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $ownerUid, $row['member_key']), array(), drivebay_list_member_machines($pdo, $ownerUid, $row['member_key'])),
+        'machines' => drivebay_list_member_machines($pdo, $ownerUid, $row['member_key']),
         'device' => $device ? array(
             'machineId' => $device['machine_id'],
+            'memberKey' => $device['member_key'],
             'publicKey' => $device['public_key'],
             'status' => $device['status'],
             'role' => 'user',
@@ -845,7 +958,8 @@ function drivebay_owner_people(PDO $pdo, $ownerUid) {
         $members[] = drivebay_member_row_out(
             $row,
             drivebay_list_grants($pdo, $ownerUid, $row['member_key']),
-            drivebay_list_member_devices($pdo, $ownerUid, $row['member_key'])
+            drivebay_list_member_devices($pdo, $ownerUid, $row['member_key']),
+            drivebay_list_member_machines($pdo, $ownerUid, $row['member_key'])
         );
     }
     $limit = drivebay_network_device_limit($pdo, $ownerUid);
@@ -873,7 +987,7 @@ function drivebay_member_people(PDO $pdo, $user) {
         }
         $memberships[] = array(
             'ownerUid' => $row['owner_uid'],
-            'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $row['owner_uid'], $row['member_key']), drivebay_list_member_devices($pdo, $row['owner_uid'], $row['member_key'])),
+            'member' => drivebay_member_row_out($row, drivebay_list_grants($pdo, $row['owner_uid'], $row['member_key']), drivebay_list_member_devices($pdo, $row['owner_uid'], $row['member_key']), drivebay_list_member_machines($pdo, $row['owner_uid'], $row['member_key'])),
             'wraps' => drivebay_list_user_join_wraps($pdo, $row['owner_uid'], array('passphrase')),
             'directory' => $row['status'] === 'active' ? drivebay_list_member_directory($pdo, $row['owner_uid']) : array(),
         );
@@ -940,6 +1054,14 @@ function drivebay_members_handle(PDO $pdo, $user, $method, $body = array(), $que
             return array('status' => 400, 'body' => array('ok' => false, 'error' => 'One of those folder grants is invalid.'));
         }
         return array('status' => 200, 'body' => array('ok' => true, 'grants' => drivebay_list_grants($pdo, $uid, $memberKey)));
+    }
+    if ($action === 'set-member-machines') {
+        $result = drivebay_set_member_machines($pdo, $uid, trim((string) ($body['memberKey'] ?? '')), $body['machineIds'] ?? null);
+        return array('status' => !empty($result['ok']) ? 200 : 400, 'body' => $result);
+    }
+    if ($action === 'note-machine-approved' || $action === 'note-machine-forgotten') {
+        $result = drivebay_note_member_machine($pdo, $uid, trim((string) ($body['memberKey'] ?? '')), $body['machineId'] ?? '', $action === 'note-machine-approved');
+        return array('status' => !empty($result['ok']) ? 200 : 400, 'body' => $result);
     }
     if ($action === 'remove') {
         $result = drivebay_remove_member($pdo, $uid, trim((string) ($body['memberKey'] ?? '')), !isset($body['keepFolder']) || $body['keepFolder'] !== false && $body['keepFolder'] !== 0 && $body['keepFolder'] !== '0');

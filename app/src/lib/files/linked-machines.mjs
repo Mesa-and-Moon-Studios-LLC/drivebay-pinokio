@@ -323,7 +323,7 @@ export function grantScopeOf(scope, role = "") {
   return "shares";
 }
 
-export function addGrant(state, { peerId, name, token, tokenSalt, now, scope = "shares", publicKey = "", role = "", memberKey = "", email = "", folders = null, remoteAccess = false }) {
+export function addGrant(state, { peerId, name, token, tokenSalt, now, scope = "shares", publicKey = "", role = "", memberKey = "", email = "", folders = null, remoteAccess = false, assigned = false }) {
   const resolved = grantScopeOf(scope, role);
   return {
     ...state,
@@ -343,6 +343,8 @@ export function addGrant(state, { peerId, name, token, tokenSalt, now, scope = "
         email: resolved === "user" ? cleanText(email, 254) : "",
         folders: resolved === "user" && Array.isArray(folders) ? folders : undefined,
         remoteAccess: resolved === "user" && remoteAccess === true,
+        // The owner assigned this member to this machine, so the grant follows that assignment (see linked-assign.mjs).
+        assigned: resolved === "user" && assigned === true,
         publicKey: resolved === "full" || resolved === "user" ? cleanText(publicKey, 4096) : "",
       },
     },
@@ -367,6 +369,7 @@ export function grantForToken(state, token) {
         email: grant.email || "",
         folders: Array.isArray(grant.folders) ? grant.folders : undefined,
         remoteAccess: grant.remoteAccess === true,
+        assigned: grant.assigned === true,
       };
     }
   }
@@ -390,7 +393,7 @@ export function verifyPairToken(state, token) {
   return false;
 }
 
-export function startRequest(state, { id, fromId, name, secret, salt, now, verified = false, publicKey = "", role = "", memberKey = "", email = "", folders = null, remoteAccess = false }) {
+export function startRequest(state, { id, fromId, name, secret, salt, now, verified = false, publicKey = "", role = "", memberKey = "", email = "", folders = null, remoteAccess = false, assigned = false }) {
   const pending = (state.pending || []).filter((row) => Number(now) - Number(row.at) < CODE_TTL_MS).slice(-19);
   pending.push({
     id: cleanText(id, 64),
@@ -409,6 +412,7 @@ export function startRequest(state, { id, fromId, name, secret, salt, now, verif
     email: role === "user" ? cleanText(email, 254) : "",
     folders: role === "user" && Array.isArray(folders) ? folders : undefined,
     remoteAccess: role === "user" && remoteAccess === true,
+    assigned: role === "user" && verified === true && assigned === true,
   });
   return { ...state, pending };
 }
@@ -434,6 +438,7 @@ export function approveRequest(state, id, { token, tokenSalt, now }) {
     email: row.email,
     folders: row.folders,
     remoteAccess: row.remoteAccess === true,
+    assigned: row.assigned === true,
     publicKey: row.publicKey,
   });
   return { ok: true, state: granted };
@@ -488,6 +493,7 @@ export function publicPairState(state) {
       role: grant.role === "user" ? "user" : grantScopeOf(grant.scope, grant.role) === "full" ? "admin" : "",
       email: grant.email || "",
       memberKey: grant.memberKey || "",
+      assigned: grant.assigned === true,
     })),
   };
 }

@@ -18,6 +18,7 @@ import {
   removeLinkedPerson,
   revokeLinkedGrant,
   saveLinkedPersonGrants,
+  saveLinkedPersonMachines,
   saveLinkedShares,
   saveMesaSession,
   setLinkedExplorerVisible,
@@ -79,7 +80,7 @@ type Status = {
   shares: { hidden: boolean; directInternet: boolean; publicHost: string; folders: ShareRow[] };
   pairs: {
     pending: { id: string; name: string; join?: boolean; fromId?: string; hostId?: string; hostName?: string; role?: string; email?: string; memberKey?: string }[];
-    grants: { id: string; name: string; createdAt: number; scope: "full" | "shares" | "user"; role?: string; email?: string; memberKey?: string }[];
+    grants: { id: string; name: string; createdAt: number; scope: "full" | "shares" | "user"; role?: string; email?: string; memberKey?: string; assigned?: boolean }[];
   };
   people?: {
     userJoinSet?: boolean;
@@ -91,6 +92,7 @@ type Status = {
       keepFolder?: boolean;
       grants?: PersonGrant[];
       devices?: { machineId: string; displayName: string; status: string }[];
+      machines?: { machineId: string; source: "approved" | "assigned" }[];
     }[];
     memberships?: {
       ownerUid: string;
@@ -120,7 +122,7 @@ type Status = {
     mounted?: boolean;
     localUrl?: string;
   }[];
-  self: { displayName: string } | null;
+  self: { displayName: string; machineId?: string } | null;
   warning: string;
   explorer?: { supported?: boolean; placeName?: string; needsAdmin?: boolean };
   vault?: { ready?: boolean; unlocked?: boolean; hasPassphrase?: boolean; hasPasskey?: boolean; hasRecovery?: boolean; cannotRecover?: string };
@@ -717,6 +719,9 @@ function InvitedNetworksSection({ people, signedIn, links, busy, setBusy, onDone
 
 type PeopleProps = {
   people?: Status["people"];
+  machines: MachineRow[];
+  userGrants: { id: string; role?: string; memberKey?: string; assigned?: boolean }[];
+  selfId: string;
   signedIn: boolean;
   vaultReady: boolean;
   busy: boolean;
@@ -724,12 +729,15 @@ type PeopleProps = {
   onDone: () => void;
 };
 
-function PeopleSection({ people, signedIn, vaultReady, busy, setBusy, onDone }: PeopleProps) {
+function PeopleSection({ people, machines, userGrants, selfId, signedIn, vaultReady, busy, setBusy, onDone }: PeopleProps) {
   const [email, setEmail] = useState("");
   const [provider, setProvider] = useState("");
   const [userPassword, setUserPassword] = useState("");
   const [folderPath, setFolderPath] = useState<Record<string, string>>({});
+  const [folderMachine, setFolderMachine] = useState<Record<string, string>>({});
   const members = people?.members || [];
+  const ownMachines = machines.filter((row) => row.networkRole !== "user");
+  const machineName = (id?: string) => (!id || id === "*" ? "All machines they can use" : ownMachines.find((row) => row.machineId === id)?.displayName || "One machine");
 
   function run<T extends { ok: boolean; message?: string }>(work: Promise<T>, okMessage?: string) {
     setBusy(true);
@@ -885,9 +893,50 @@ function PeopleSection({ people, signedIn, vaultReady, busy, setBusy, onDone }: 
                       Remote access
                     </label>
                   </div>
+                  <div className="space-y-1 text-xs" data-testid={`member-machines-${member.memberKey}`}>
+                    <p className="font-medium text-fg">Machines this person can use</p>
+                    {ownMachines.length === 0 ? (
+                      <p className="text-fg-muted">Unlock your machine list above to pick machines.</p>
+                    ) : (
+                      ownMachines.map((machine) => {
+                        const entry = (member.machines || []).find((row) => row.machineId === machine.machineId);
+                        const approvedHere =
+                          entry?.source === "approved" ||
+                          (machine.machineId === selfId && userGrants.some((grant) => grant.role === "user" && grant.memberKey === member.memberKey && grant.assigned !== true));
+                        const assigned = !approvedHere && (entry?.source === "assigned" || (machine.machineId === selfId && userGrants.some((grant) => grant.memberKey === member.memberKey && grant.assigned === true)));
+                        return (
+                          <label key={machine.machineId} className="flex items-center gap-2 text-fg-muted">
+                            <input
+                              type="checkbox"
+                              className="accent-current"
+                              checked={approvedHere || assigned}
+                              disabled={busy || approvedHere || member.status === "revoked"}
+                              onChange={(event) => {
+                                const current = (member.machines || []).filter((row) => row.source === "assigned").map((row) => row.machineId);
+                                const next = event.target.checked ? [...current, machine.machineId] : current.filter((id) => id !== machine.machineId);
+                                run(
+                                  saveLinkedPersonMachines({ data: { memberKey: member.memberKey, machineIds: Array.from(new Set(next)) } }),
+                                  event.target.checked ? `${member.email} can now use ${machine.displayName}.` : `${member.email} can no longer use ${machine.displayName}.`,
+                                );
+                              }}
+                            />
+                            <span>
+                              {machine.displayName || "Machine"}
+                              {machine.self ? " (this computer)" : ""}
+                            </span>
+                            {approvedHere ? <span className="text-fg-muted">Approved here, locked</span> : assigned ? <span className="text-fg-muted">Assigned</span> : null}
+                          </label>
+                        );
+                      })
+                    )}
+                    <p className="text-fg-muted">
+                      A person&apos;s device is trusted only on the machine that approved it. Tick another machine to trust it there too,
+                      with the same folders. Untick to take it away on that machine&apos;s next request. They never get whole drives unless you grant one.
+                    </p>
+                  </div>
                   {extras.map((row) => (
                     <div key={`${row.machineId || "*"}:${row.path}`} className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="min-w-0 flex-1 text-fg-muted">{row.name || row.path}</span>
+                      <span className="min-w-0 flex-1 text-fg-muted">{row.name || row.path} · {machineName(row.machineId)}</span>
                       <select
                         className="rounded-md border border-border bg-bg px-2 py-1 text-xs"
                         value={row.access}
@@ -921,6 +970,19 @@ function PeopleSection({ people, signedIn, vaultReady, busy, setBusy, onDone }: 
                       placeholder="Grant another folder or drive"
                       onChange={(event) => setFolderPath((prev) => ({ ...prev, [member.memberKey]: event.target.value }))}
                     />
+                    <select
+                      className="rounded-md border border-border bg-bg px-2 py-1 text-xs"
+                      value={folderMachine[member.memberKey] || "*"}
+                      onChange={(event) => setFolderMachine((prev) => ({ ...prev, [member.memberKey]: event.target.value }))}
+                      aria-label="Which machine this folder is on"
+                    >
+                      <option value="*">All machines they can use</option>
+                      {ownMachines.map((machine) => (
+                        <option key={machine.machineId} value={machine.machineId}>
+                          Only on {machine.displayName || "that machine"}
+                        </option>
+                      ))}
+                    </select>
                     <Button
                       type="button"
                       size="sm"
@@ -929,7 +991,7 @@ function PeopleSection({ people, signedIn, vaultReady, busy, setBusy, onDone }: 
                       onClick={() => {
                         const path = (folderPath[member.memberKey] || "").trim();
                         setFolderPath((prev) => ({ ...prev, [member.memberKey]: "" }));
-                        const next = [...grants, { path, kind: "custom" as const, access: "ro" as const, machineId: "*" }];
+                        const next = [...grants, { path, kind: "custom" as const, access: "ro" as const, machineId: folderMachine[member.memberKey] || "*" }];
                         run(saveLinkedPersonGrants({ data: { memberKey: member.memberKey, grants: next } }), "Added a read-only folder. You can turn on write access.");
                       }}
                     >
@@ -1048,7 +1110,7 @@ export function MyMachinesSection() {
 
       <InvitedNetworksSection people={status?.people} signedIn={signedIn} links={status?.links || []} busy={busy} setBusy={setBusy} onDone={() => void refresh()} />
 
-      <PeopleSection people={status?.people} signedIn={signedIn} vaultReady={vaultReady} busy={busy} setBusy={setBusy} onDone={() => void refresh()} />
+      <PeopleSection people={status?.people} machines={machines} userGrants={status?.pairs?.grants || []} selfId={status?.self?.machineId || ""} signedIn={signedIn} vaultReady={vaultReady} busy={busy} setBusy={setBusy} onDone={() => void refresh()} />
 
       {pending.length ? (
         <Sub title="Join requests">

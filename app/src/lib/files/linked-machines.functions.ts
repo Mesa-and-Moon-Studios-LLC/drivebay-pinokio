@@ -349,6 +349,23 @@ export const inviteLinkedPerson = createServerFn({ method: "POST" })
       : { ok: false as const, message: result.error || "Could not invite that person." };
   });
 
+export const saveLinkedPersonMachines = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      memberKey: z.string().min(4).max(64),
+      machineIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{8,64}$/)).max(200),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const home = await adminHome();
+    const people = await import("./linked-members.mjs");
+    const result = await people.saveMemberMachines(home, data.memberKey, data.machineIds);
+    return result.ok
+      ? { ok: true as const, machines: result.machines || [] }
+      : { ok: false as const, message: result.error || "Could not save which machines this person can use." };
+  });
+
 export const setLinkedUserJoinPassword = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(z.object({ password: z.string().min(8).max(200) }))

@@ -141,6 +141,46 @@ $withKey = drivebay_members_handle($pdo, $bob, 'POST', array(
 ));
 expect(!empty($withKey['body']['ok']), 'the same device registers once it sends its key');
 
+// 3.39.2: owner assigns a member to more of their machines.
+$ins = $pdo->prepare("INSERT INTO drivebay_machines (uid, machine_id, display_name, machine_type, last_seen) VALUES (?, ?, ?, ?, ?)");
+foreach (array(array('uid-aaron', 'pc-aaron-0001', "Aaron's PC", 'pc'), array('uid-aaron', 'mac-aaron-0001', "Aaron's Mac Mini", 'mac'), array('uid-eve', 'eve-machine-001', "Eve's", 'pc')) as $m) {
+    $ins->execute(array($m[0], $m[1], $m[2], $m[3], gmdate('Y-m-d H:i:s')));
+}
+$bobNoted = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'note-machine-approved', 'memberKey' => $bobKey, 'machineId' => 'pc-aaron-0001'));
+expect(!empty($bobNoted['body']['ok']) && $bobNoted['body']['machines'][0]['source'] === 'approved', 'the approving machine is recorded as approved');
+$assigned = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('mac-aaron-0001', 'pc-aaron-0001')));
+expect(!empty($assigned['body']['ok']), 'the owner can assign a member to another machine');
+$bySource = array();
+foreach ($assigned['body']['machines'] as $m) { $bySource[$m['machineId']] = $m['source']; }
+expect(($bySource['mac-aaron-0001'] ?? '') === 'assigned', 'the Mac is assigned');
+expect(($bySource['pc-aaron-0001'] ?? '') === 'approved', 'the approving machine stays approved, not turned into an assignment');
+$foreignMachine = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('eve-machine-001')));
+expect(empty($foreignMachine['body']['ok']), 'a machine from another login cannot be assigned');
+$junk = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('x')));
+expect(empty($junk['body']['ok']), 'a malformed machine id is refused');
+$byMember = drivebay_members_handle($pdo, $bob, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('mac-aaron-0001')));
+expect(empty($byMember['body']['ok']) && $byMember['status'] === 400, 'an invited user cannot assign machines');
+$byMember2 = drivebay_members_handle($pdo, $bob, 'POST', array('action' => 'note-machine-approved', 'memberKey' => $bobKey, 'machineId' => 'mac-aaron-0001'));
+expect(empty($byMember2['body']['ok']), 'an invited user cannot mark a machine as approved');
+$looked = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'membership', 'memberKey' => $bobKey, 'machineId' => 'phone-blankkey0001'));
+$seen = array();
+foreach ($looked['body']['machines'] as $m) { $seen[$m['machineId']] = $m['source']; }
+expect(($seen['mac-aaron-0001'] ?? '') === 'assigned', 'a host lookup returns the assigned machines');
+$listed = drivebay_members_handle($pdo, $owner, 'GET', array());
+$row = null; foreach ($listed['body']['members'] as $mm) { if ($mm['memberKey'] === $bobKey) $row = $mm; }
+expect($row && count($row['machines']) === 2, 'the owner list shows each member\'s machines');
+$asBob = drivebay_members_handle($pdo, $bob, 'GET', array());
+$mine = $asBob['body']['memberships'][0]['member']['machines'] ?? array();
+expect(count($mine) === 2, 'the member sees which machines they were assigned');
+$cleared = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array()));
+expect(count($cleared['body']['machines']) === 1 && $cleared['body']['machines'][0]['source'] === 'approved', 'unassigning removes the assignment and keeps the approving machine');
+$forgot = drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'note-machine-forgotten', 'memberKey' => $bobKey, 'machineId' => 'pc-aaron-0001'));
+expect(count($forgot['body']['machines']) === 0, 'forgetting the device on the approving machine drops its approved row');
+drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'set-member-machines', 'memberKey' => $bobKey, 'machineIds' => array('mac-aaron-0001')));
+drivebay_members_handle($pdo, $owner, 'POST', array('action' => 'remove', 'memberKey' => $bobKey));
+$after = drivebay_list_member_machines($pdo, 'uid-aaron', $bobKey);
+expect(count($after) === 0, 'removing a person clears their machine assignments');
+
 if ($failed) {
     fwrite(STDERR, "$failed test(s) failed\n");
     exit(1);

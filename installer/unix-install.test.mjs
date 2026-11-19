@@ -98,7 +98,7 @@ function updateWithFakes({ fakes }) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "drivebay-bin-"));
   const tools = fs.mkdtempSync(path.join(os.tmpdir(), "drivebay-tools-"));
   const log = path.join(tools, "calls.log");
-  fs.writeFileSync(path.join(source, "VERSION.txt"), "Drivebay for Pinokio - 3.39.0\n");
+  fs.writeFileSync(path.join(source, "VERSION.txt"), "Drivebay for Pinokio - 3.39.2\n");
   fs.writeFileSync(path.join(source, "node-version.txt"), "22.23.3\n");
   fs.writeFileSync(path.join(source, "launcher.mjs"), "console.log('drivebay')\n");
   fs.mkdirSync(path.join(source, "app"));
@@ -132,7 +132,7 @@ test("a Mac update restarts a login item that is loaded but stopped", { skip: !b
   const { run, calls, config } = updateWithFakes({ fakes });
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
   assert.match(calls, /kickstart gui\/\d+\/com\.mesaandmoon\.drivebay/);
-  assert.equal(config.version, "3.39.0");
+  assert.equal(config.version, "3.39.2");
   assert.equal(config.port, 28766);
 });
 

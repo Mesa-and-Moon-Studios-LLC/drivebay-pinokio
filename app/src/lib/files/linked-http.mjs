@@ -26,6 +26,8 @@ import { handleDav } from "./linked-dav.mjs";
 import { loadIdentity, loadLinkedTokens, loadPairState, loadShares, saveLinkedTokens, savePairState } from "./linked-store.mjs";
 import { acceptReciprocalOffer, applyForget } from "./linked-reciprocal.mjs";
 import { honorAttestation, publicPendingList, makeAttestation, spreadHonoredApproval, verifyAttestation, alreadyTrustedGrant, alreadyTrustedUserGrant, sponsoredJoinAllowed } from "./linked-sponsor.mjs";
+import { checkAssignedJoin, sweepAssignedGrants } from "./linked-assign.mjs";
+import { noteMachineApproved, noteMachineForgotten } from "./linked-members.mjs";
 import { foldersForUserGrant, publicPeople, invitePerson, savePeopleGrants, removePerson, setUserJoinPassword, publishUserJoinWraps, ensureNetworkFolders, applyRemovedMember, setLocalMember, markDeviceApproved, loadUjk } from "./linked-members.mjs";
 import { loadDek } from "./linked-vault.mjs";
 import {
@@ -91,6 +93,7 @@ export async function handleLinkedHttp({
   reachMode = "both",
   fullAccess = null,
   joinDeps = {},
+  assignDeps = {},
   serverMode = false,
   entitlements = null,
 }) {
@@ -119,6 +122,8 @@ export async function handleLinkedHttp({
       };
     }
     const writeOk = publicWriteAllowed(reachMode, knownPeer, access, now);
+    // A person the owner stopped assigning to this machine loses access on this request, not at the next restart.
+    if (home) await sweepAssignedGrants(home, { now, ...assignDeps }).catch(() => {});
     return handleDav({
       method: verb,
       urlPath: pathname,
@@ -161,6 +166,7 @@ export async function handleLinkedHttp({
 
   const payload = readObject(body);
   if (!payload) return json(400, { error: "Expected JSON." });
+  if (!(pathname === "/api/link/request" && verb === "POST")) await sweepAssignedGrants(home, { now, ...assignDeps }).catch(() => {});
   let state = loadPairState(home);
 
   if (pathname === "/api/link/redeem" && verb === "POST") {
@@ -193,6 +199,7 @@ export async function handleLinkedHttp({
     let email = "";
     let folders = null;
     let remoteAccess = false;
+    let assigned = false;
     if (userJoin) {
       const checked = await verifyUserJoinRequest({
         home,
@@ -227,6 +234,23 @@ export async function handleLinkedHttp({
       email = checked.email || "";
       folders = checked.grants || null;
       remoteAccess = checked.remoteAccess === true;
+      // The owner may have assigned this person to this machine. Ask the cloud afresh; the joining device's word is not used.
+      const hereId = joinDeps.hostId || loadIdentity(home)?.machineId || "";
+      const existingUser = alreadyTrustedUserGrant(state, fromId, publicKey);
+      const mine = await checkAssignedJoin({
+        home,
+        memberKey,
+        peerId: fromId,
+        publicKey,
+        selfId: hereId,
+        lookup: assignDeps.lookup,
+      }).catch(() => ({ ok: false }));
+      // A device the owner approved here by hand is not turned into an assignment grant, so unassigning later cannot remove it.
+      if (mine.ok && !(existingUser && existingUser.assigned !== true)) {
+        assigned = true;
+        folders = mine.grants;
+        remoteAccess = mine.remoteAccess === true;
+      }
     } else if (payload.proof || payload.signature) {
       const checked = await verifyJoinRequest({
         home,
@@ -263,13 +287,14 @@ export async function handleLinkedHttp({
       email,
       folders,
       remoteAccess,
+      assigned,
     });
     const stored = (state.pending || [])[state.pending.length - 1];
     const identity = loadIdentity(home);
     let granted = false;
     if (verified && stored?.id && userJoin) {
       const alreadyUser = alreadyTrustedUserGrant(state, fromId, publicKey);
-      if (alreadyUser) {
+      if (alreadyUser || assigned) {
         const approved = approveRequest(state, stored.id, { token: randomToken(), tokenSalt: randomSalt(), now });
         if (approved.ok) {
           state = approved.state;
@@ -590,6 +615,8 @@ export function approveLocalRequest(home, id, now = Date.now()) {
   if (pending?.role === "user" && pending.memberKey) {
     ensureNetworkFolders(home, pending.memberKey);
     if (pending.fromId) void markDeviceApproved(home, pending.fromId).catch(() => {});
+    const hereId = loadIdentity(home)?.machineId || "";
+    if (hereId) void noteMachineApproved(home, pending.memberKey, hereId).catch(() => {});
   }
   return { ok: true, role: pending?.role === "user" ? "user" : "admin", scope: pending?.role === "user" ? "user" : pending?.verified ? "full" : "shares" };
 }
@@ -603,9 +630,14 @@ export function denyLocalRequest(home, id) {
 
 export function revokeLocalGrant(home, peerId) {
   const id = String(peerId || "");
+  const before = loadPairState(home)?.grants?.[id];
   const result = revokeGrant(loadPairState(home), id);
   if (!result.ok) return result;
   savePairState(home, result.state);
+  if (before && (before.scope === "user" || before.role === "user") && before.memberKey && before.assigned !== true) {
+    const hereId = loadIdentity(home)?.machineId || "";
+    if (hereId) void noteMachineForgotten(home, before.memberKey, hereId).catch(() => {});
+  }
   const records = loadLinkedTokens(home);
   if (records[id]) {
     delete records[id];

@@ -298,6 +298,14 @@ object MesaPanel {
                             setPadding(0, 0, 0, 8)
                         })
                     }
+                    if (asUser && !granted && row.optBoolean("assignedToMe")) {
+                        body.addView(TextView(activity).apply {
+                            text = "The owner gave you access to this machine. Connecting\u2026"
+                            textSize = 12f
+                            alpha = 0.8f
+                            setPadding(0, 0, 0, 8)
+                        })
+                    }
                     if (granted) {
                         body.addView(MaterialButton(activity).apply {
                             text = if (asUser) "Open folders" else "Open drives"
@@ -395,7 +403,7 @@ object MesaPanel {
                             val latest = freshToken(activity, config, false) ?: fresh
                             MesaMembers.fetch(config.cloudApi, latest).body
                         }
-                        val invited = MesaMembers.openInvitedMachines(people) { ownerUid -> loadUjk(activity, ownerUid) }
+                        val invited = MesaMembers.openInvitedMachines(people, selfId) { ownerUid -> loadUjk(activity, ownerUid) }
                         if (directory.locked && dek == null && invited.length() == 0 && !MesaMembers.hasInvites(people)) {
                             Snapshot(JSONArray(), true, directory.wraps, needsPassword = true, people = people)
                         } else {
@@ -412,6 +420,8 @@ object MesaPanel {
                         saveDevicesCache(activity, snap)
                         lastMachines = (0 until snap.machines.length()).mapNotNull { snap.machines.optJSONObject(it) }
                         MesaSponsor.attach(activity)
+                        // Machines the owner assigned this person to accept this phone without a second approval.
+                        autoJoinAssigned(activity, lastMachines) { activity.runOnUiThread { if (!handle.cancelled && gen == devicesGen) render() } }
                         // Refresh this phone's own record so the other devices see it as online.
                         registerBlocking(activity, snap.raw)
                     }
@@ -573,6 +583,12 @@ object MesaPanel {
                 setOnClickListener { updatePersonGrants(activity, dialog, key, MesaMembers.withRemoteAccess(grants, !remote)) }
             })
             body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                val extra = MesaMembers.assignedMachineIds(member).size
+                text = if (extra == 0) "Machines this person can use" else "Machines this person can use ($extra extra)"
+                isAllCaps = false
+                setOnClickListener { chooseMachinesDialog(activity, dialog, member, snap.machines) }
+            })
+            body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = "Grant a folder"
                 isAllCaps = false
                 setOnClickListener { grantFolderDialog(activity, dialog, key, grants) }
@@ -588,6 +604,52 @@ object MesaPanel {
                 setOnClickListener { removePerson(activity, dialog, key, false) }
             })
         }
+    }
+
+    private fun chooseMachinesDialog(activity: Activity, parent: android.app.AlertDialog, member: JSONObject, machines: JSONArray) {
+        val options = MesaMembers.assignableMachines(machines, member)
+        val approved = MesaMembers.approvedMachineIds(member)
+        val approvedNames = (0 until machines.length()).mapNotNull { machines.optJSONObject(it) }
+            .filter { it.optString("machineId") in approved }
+            .joinToString(", ") { it.optString("displayName") }
+        val key = member.optString("memberKey")
+        val who = member.optString("email")
+        if (options.isEmpty()) {
+            android.app.AlertDialog.Builder(activity)
+                .setTitle("Machines for $who")
+                .setMessage("There are no other computers on your login to pick. Unlock your machine list first if it is locked.")
+                .setPositiveButton(R.string.close, null)
+                .show()
+            return
+        }
+        val assigned = MesaMembers.assignedMachineIds(member)
+        val checked = BooleanArray(options.size) { options[it].optString("machineId") in assigned }
+        val names = options.map { it.optString("displayName").ifBlank { "Computer" } }.toTypedArray()
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Machines for $who")
+            .setMessage(
+                (if (approvedNames.isNotBlank()) "Already trusted where you approved them: $approvedNames. " else "") +
+                    "Tick a computer to trust this person's devices there too, with the same folders. Untick to remove it on that computer's next request.",
+            )
+            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Save") { _, _ ->
+                val ids = MesaMembers.chosenMachineIds(options, checked)
+                thread(name = "mesa-assign") {
+                    val config = loadConfig(activity) ?: return@thread
+                    val token = freshToken(activity, config, false)
+                    val result = if (token == null) MesaMembers.Result(false, error = "Sign in first.")
+                    else MesaMembers.assignMachines(config.cloudApi, token, key, ids)
+                    activity.runOnUiThread {
+                        toast(activity, if (result.ok) "Saved. $who can use ${ids.length()} extra machine${if (ids.length() == 1) "" else "s"}." else result.error ?: "Could not save.")
+                        if (result.ok) {
+                            parent.dismiss()
+                            showMachines(activity)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun invitePersonDialog(activity: Activity, parent: android.app.AlertDialog) {
@@ -1369,7 +1431,7 @@ object MesaPanel {
             activity.runOnUiThread { toast(activity, registered.error ?: "Could not register this phone.") }
             return
         }
-        val machines = MesaMembers.openInvitedMachines(people) { id -> if (id == ownerUid) ujk else loadUjk(activity, id) }
+        val machines = MesaMembers.openInvitedMachines(people, machineId(activity)) { id -> if (id == ownerUid) ujk else loadUjk(activity, id) }
         activity.runOnUiThread {
             devicesDialog.dismiss()
             if (machines.length() == 0) {
@@ -1426,6 +1488,52 @@ object MesaPanel {
         CredentialVault(activity).save("link-pending-secret-$hostId", secret)
         CredentialVault(activity).save("link-url-$hostId", origin)
         return Triple(origin, id, secret)
+    }
+
+    private val autoJoinAsked = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * For each machine the owner assigned this signed-in person to, send a user join request once this phone has been
+     * approved somewhere. An assigned machine grants at once; the token is saved like any other approved join.
+     * Nothing is sent for machines that are not assigned, and a refusal is just tried again later.
+     */
+    private fun autoJoinAssigned(activity: Activity, machines: List<JSONObject>, changed: () -> Unit) {
+        val vault = CredentialVault(activity)
+        val todo = machines.filter { row ->
+            val id = row.optString("machineId")
+            row.optString("networkRole") == "user" &&
+                row.optBoolean("assignedToMe") &&
+                row.optString("myDeviceStatus") == "approved" &&
+                id.isNotBlank() &&
+                vault.load("link-$id").isNullOrBlank() &&
+                System.currentTimeMillis() - (autoJoinAsked[id] ?: 0L) > 60_000L
+        }
+        if (todo.isEmpty()) return
+        thread(name = "mesa-auto-join") {
+            var any = false
+            for (machine in todo) {
+                val id = machine.optString("machineId")
+                autoJoinAsked[id] = System.currentTimeMillis()
+                val asked = runCatching { sendUserJoinRequest(activity, machine) }.getOrNull() ?: continue
+                val (origin, requestId, secret) = asked
+                for (attempt in 0 until 4) {
+                    val polled = postJson("$origin/api/link/poll", JSONObject().put("id", requestId).put("secret", secret).toString())
+                    if (polled.first == 200) {
+                        val answer = runCatching { JSONObject(polled.second) }.getOrNull()
+                        val token = answer?.optString("token").orEmpty()
+                        if (token.isNotBlank()) {
+                            vault.save("link-$id", token)
+                            vault.save("link-scope-$id", answer?.optString("scope")?.ifBlank { "user" } ?: "user")
+                            vault.save("link-pending-$id", "")
+                            any = true
+                            break
+                        }
+                    }
+                    Thread.sleep(1500)
+                }
+            }
+            if (any) changed()
+        }
     }
 
     private fun joinUserMachine(activity: Activity, machine: JSONObject) {

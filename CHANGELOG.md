@@ -2,6 +2,15 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.39.2 (not released)
+
+- Invited people can now be given access on more than one of your machines. Default: a person's device is trusted only on the machine that approved it. In Settings, My devices, People, each person has "Machines this person can use": the approving machine shows as locked, and you can tick other machines to trust that person there too, with the same folders (Shared read-only, their own folder, anything you granted), and untick to take it away. Android has the same under People, "Machines this person can use".
+- An assigned machine accepts the person's device without a second approval, but only when the cloud says that machine is assigned, the person is active, the device was already approved on some machine, and the device key matches the key registered with the account. It is always the user role. Unassigning, removing the person, revoking the device, or a changed device key ends access on that machine's next request. If the cloud cannot be reached nothing changes. Machines that are not assigned keep asking for a human approval, as before.
+- Folder grants can be for all machines the person can use (`*`) or for one machine (the Grant folder row has a machine picker; the list shows which machine each folder is on).
+- The invited person's own desktop and Android app list the assigned machines by their display name and connect to them on their own once their device has been approved somewhere.
+- Server (`members.php`): new `drivebay_member_machines` table (created automatically) and owner-only actions `set-member-machines`, `note-machine-approved`, `note-machine-forgotten`; each person's `machines` list comes back from `list`, from the host lookup and to the person.
+- Desktop and Android 3.39.2 (versionCode 33902).
+
 ## 3.39.1 (not released)
 
 - Android 3.39.1 (versionCode 33901). Fix: tapping Request to join on an invitation failed with "device key invalid". The phone looked for its device public key in a vault entry nothing ever wrote, so it sent a blank key to the member directory (and to the owner's machine). It now sends the phone's real key, creating it if needed.

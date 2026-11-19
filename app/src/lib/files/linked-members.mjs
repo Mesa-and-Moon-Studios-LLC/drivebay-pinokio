@@ -372,6 +372,20 @@ export async function markDeviceApproved(home, machineId, fetchImpl = fetch) {
   return cloudCall(home, { method: "POST", body: { action: "approve-device", machineId }, fetchImpl });
 }
 
+/** Tell the cloud this machine approved (or forgot) a person's device. Informational: the People list shows it locked. */
+export async function noteMachineApproved(home, memberKey, machineId, fetchImpl = fetch) {
+  return cloudCall(home, { method: "POST", body: { action: "note-machine-approved", memberKey, machineId }, fetchImpl });
+}
+
+export async function noteMachineForgotten(home, memberKey, machineId, fetchImpl = fetch) {
+  return cloudCall(home, { method: "POST", body: { action: "note-machine-forgotten", memberKey, machineId }, fetchImpl });
+}
+
+/** Owner: also give this person access on these machines. Approving machine is kept; an empty list means the default. */
+export async function saveMemberMachines(home, memberKey, machineIds, fetchImpl = fetch) {
+  return cloudCall(home, { method: "POST", body: { action: "set-member-machines", memberKey, machineIds }, fetchImpl });
+}
+
 export function publicPeople(home) {
   const state = loadMembersState(home);
   const members = Object.entries(state.members || {}).map(([memberKey, row]) => ({
@@ -549,9 +563,13 @@ export async function fetchMemberMachines(home, fetchImpl = fetch) {
     const grants = Array.isArray(member.grants) && member.grants.length ? member.grants : defaultMemberGrants();
     const ujk = loadInviteeUjk(home, ownerUid);
     if (!ujk || member.status !== "active" || !Array.isArray(row.directory)) continue;
+    const assignedIds = new Set((Array.isArray(member.machines) ? member.machines : []).filter((m) => m?.source === "assigned").map((m) => m.machineId));
+    const approvedIds = new Set((Array.isArray(member.machines) ? member.machines : []).filter((m) => m?.source === "approved").map((m) => m.machineId));
     for (const machine of openMemberDirectory(ujk, row.directory)) {
       machines.push({
         ...machine,
+        assignedToMe: assignedIds.has(machine.machineId),
+        approvedForMe: approvedIds.has(machine.machineId),
         networkRole: "user",
         ownerUid,
         memberKey: member.memberKey || "",
@@ -562,6 +580,8 @@ export async function fetchMemberMachines(home, fetchImpl = fetch) {
       });
     }
   }
+  // Machines the owner assigned this person to: ask to join them now. They accept this device without a second approval.
+  void autoJoinAssignedMachines(home, memberships, fetchImpl).catch(() => {});
   return {
     ok: people.ok !== false,
     memberships,
@@ -569,6 +589,79 @@ export async function fetchMemberMachines(home, fetchImpl = fetch) {
     error: people.error,
     unlockedOwnerUids: unlockedInviteeOwnerUids(home),
   };
+}
+
+const AUTO_JOIN_RETRY_MS = 60_000;
+
+/**
+ * For every machine the owner assigned this signed-in person to, send a user join request once this
+ * device has been approved somewhere. An assigned machine answers granted at once; the saved request
+ * is then collected like any other pending join. Nothing is sent for machines that are not assigned.
+ */
+export async function autoJoinAssignedMachines(home, memberships, fetchImpl = fetch) {
+  const identity = loadIdentity(home);
+  if (!identity?.machineId || !identity.privateKey || !identity.publicKey) return { asked: [] };
+  const connect = await import("./linked-connect.mjs");
+  const machinesMod = await import("./linked-machines.mjs");
+  const { userJoinProof, signUserJoin } = await import("./linked-crypto.mjs");
+  const store = await import("./linked-store.mjs");
+  const account = loadAccount(home);
+  const asked = [];
+  for (const row of Array.isArray(memberships) ? memberships : []) {
+    const member = row?.member || {};
+    if (member.status !== "active") continue;
+    if (memberDeviceStatus(member, home) !== "approved") continue;
+    const ujk = loadInviteeUjk(home, String(row.ownerUid || ""));
+    if (!ujk || !Array.isArray(row.directory)) continue;
+    const assignedIds = new Set((Array.isArray(member.machines) ? member.machines : []).filter((m) => m?.source === "assigned").map((m) => m.machineId));
+    if (!assignedIds.size) continue;
+    for (const machine of openMemberDirectory(ujk, row.directory)) {
+      if (!assignedIds.has(machine.machineId) || machine.machineId === identity.machineId) continue;
+      const records = store.loadLinkedTokens(home);
+      const have = records[machine.machineId];
+      if (have?.token) continue;
+      if (have?.pendingAt && Date.now() - Number(have.pendingAt) < AUTO_JOIN_RETRY_MS) continue;
+      const candidates = machinesMod.connectionCandidates
+        ? machinesMod.connectionCandidates(machine)
+        : [machinesMod.connectionUrl(machine)].filter((item) => item?.url);
+      for (const target of candidates) {
+        if (!target?.url || target.risk) continue;
+        const secret = machinesMod.randomToken();
+        const parts = { hostId: machine.machineId, peerId: identity.machineId, secret };
+        const req = await connect.requestRemote({
+          url: target.url,
+          machineId: identity.machineId,
+          displayName: identity.displayName || "Drivebay",
+          secret,
+          proof: userJoinProof(ujk, parts),
+          signature: signUserJoin(identity.privateKey, parts),
+          role: "user",
+          email: account?.email || member.email || "",
+          memberKey: member.memberKey || "",
+          memberUid: account?.uid || "",
+          publicKey: identity.publicKey || "",
+          fetchImpl,
+        }).catch(() => ({ ok: false }));
+        if (!req.ok) continue;
+        const next = store.loadLinkedTokens(home);
+        next[machine.machineId] = {
+          ...(next[machine.machineId] || {}),
+          pendingId: req.id,
+          pendingSecret: secret,
+          url: target.url,
+          pendingAt: Date.now(),
+          role: "user",
+          ownerUid: row.ownerUid,
+          memberKey: member.memberKey || "",
+          scope: "user",
+        };
+        store.saveLinkedTokens(home, next);
+        asked.push(machine.displayName || machine.machineId);
+        break;
+      }
+    }
+  }
+  return { asked };
 }
 
 function platformType() {

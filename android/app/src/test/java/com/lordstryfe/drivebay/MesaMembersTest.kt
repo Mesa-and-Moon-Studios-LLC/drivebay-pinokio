@@ -106,4 +106,57 @@ class MesaMembersTest {
         assertEquals("user", opened.getJSONObject(0).getString("networkRole"))
         assertTrue(opened.getJSONObject(0).getString("grantLabels").contains("Shared"))
     }
+
+    @Test
+    fun assignedMachinesAreSeparatedFromTheApprovingMachine() {
+        val member = org.json.JSONObject()
+            .put("machines", org.json.JSONArray()
+                .put(org.json.JSONObject().put("machineId", "pc-aaron-0001").put("source", "approved"))
+                .put(org.json.JSONObject().put("machineId", "mac-aaron-0001").put("source", "assigned")))
+            .put("devices", org.json.JSONArray().put(org.json.JSONObject().put("machineId", "phone-1234abcd").put("status", "approved")))
+        assertEquals(setOf("mac-aaron-0001"), MesaMembers.assignedMachineIds(member))
+        assertEquals(setOf("pc-aaron-0001"), MesaMembers.approvedMachineIds(member))
+        assertEquals("approved", MesaMembers.deviceStatusFor(member, "phone-1234abcd"))
+        assertEquals("", MesaMembers.deviceStatusFor(member, "someone-else"))
+        assertEquals(emptySet<String>(), MesaMembers.assignedMachineIds(null))
+    }
+
+    @Test
+    fun ownerCanAssignComputersButNotTheApprovingMachineOrPhones() {
+        val machines = org.json.JSONArray()
+            .put(org.json.JSONObject().put("machineId", "pc-aaron-0001").put("displayName", "Aaron's PC").put("type", "pc").put("networkRole", "owner"))
+            .put(org.json.JSONObject().put("machineId", "mac-aaron-0001").put("displayName", "Aaron's Mac Mini").put("type", "mac").put("networkRole", "owner"))
+            .put(org.json.JSONObject().put("machineId", "phone-aaron-001").put("displayName", "S25").put("type", "phone").put("networkRole", "owner"))
+            .put(org.json.JSONObject().put("machineId", "other-network-01").put("displayName", "Theirs").put("type", "pc").put("networkRole", "user"))
+        val member = org.json.JSONObject().put("machines", org.json.JSONArray().put(org.json.JSONObject().put("machineId", "pc-aaron-0001").put("source", "approved")))
+        val options = MesaMembers.assignableMachines(machines, member)
+        assertEquals(listOf("mac-aaron-0001"), options.map { it.getString("machineId") })
+        val ids = MesaMembers.chosenMachineIds(options, booleanArrayOf(true))
+        assertEquals(1, ids.length())
+        assertEquals("mac-aaron-0001", ids.getString(0))
+        assertEquals(0, MesaMembers.chosenMachineIds(options, booleanArrayOf(false)).length())
+    }
+
+    @Test
+    fun invitedMachinesCarryTheAssignmentAndThisPhonesStatus() {
+        val ujk = ByteArray(32) { (it + 3).toByte() }
+        val host = org.json.JSONObject()
+            .put("machineId", "mac-aaron-0001").put("lastSeen", "2026-11-18T12:00:00.000Z")
+            .put("displayName", "Aaron's Mac Mini").put("type", "mac").put("port", 8765).put("hidden", false)
+        val people = org.json.JSONObject().put(
+            "memberships",
+            org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("ownerUid", "owner-1")
+                    .put("directory", org.json.JSONArray().put(MesaVault.encryptDirectory(ujk, host)))
+                    .put("member", org.json.JSONObject()
+                        .put("memberKey", "mbr_projects").put("status", "active").put("grants", MesaMembers.defaultGrants())
+                        .put("machines", org.json.JSONArray().put(org.json.JSONObject().put("machineId", "mac-aaron-0001").put("source", "assigned")))
+                        .put("devices", org.json.JSONArray().put(org.json.JSONObject().put("machineId", "phone-1234abcd").put("status", "approved")))),
+            ),
+        )
+        val opened = MesaMembers.openInvitedMachines(people, "phone-1234abcd") { if (it == "owner-1") ujk else null }
+        assertTrue(opened.getJSONObject(0).getBoolean("assignedToMe"))
+        assertEquals("approved", opened.getJSONObject(0).getString("myDeviceStatus"))
+    }
 }

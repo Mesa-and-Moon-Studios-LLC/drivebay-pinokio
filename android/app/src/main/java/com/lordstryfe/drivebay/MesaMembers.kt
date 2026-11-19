@@ -142,7 +142,63 @@ object MesaMembers {
         return memberships.length() > 0
     }
 
-    fun openInvitedMachines(people: JSONObject?, loadUjk: (String) -> ByteArray?): JSONArray {
+    /** Machine ids the owner assigned this person to (not the machine that approved them). */
+    fun assignedMachineIds(member: JSONObject?): Set<String> {
+        val rows = member?.optJSONArray("machines") ?: return emptySet()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("source") == "assigned" && row.optString("machineId").isNotBlank()) out.add(row.optString("machineId"))
+        }
+        return out
+    }
+
+    fun approvedMachineIds(member: JSONObject?): Set<String> {
+        val rows = member?.optJSONArray("machines") ?: return emptySet()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("source") == "approved" && row.optString("machineId").isNotBlank()) out.add(row.optString("machineId"))
+        }
+        return out
+    }
+
+    /** This phone's own device status for the person, from the cloud's device list. */
+    fun deviceStatusFor(member: JSONObject?, machineId: String): String {
+        val devices = member?.optJSONArray("devices") ?: return ""
+        for (i in 0 until devices.length()) {
+            val row = devices.optJSONObject(i) ?: continue
+            if (row.optString("machineId") == machineId) return row.optString("status")
+        }
+        return ""
+    }
+
+    /** Machines the owner can assign: computers only, not the one that already approved this person. */
+    fun assignableMachines(machines: JSONArray, member: JSONObject?): List<JSONObject> {
+        val approved = approvedMachineIds(member)
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until machines.length()) {
+            val row = machines.optJSONObject(i) ?: continue
+            if (row.optString("networkRole") == "user") continue
+            if (row.optString("type") == "phone") continue
+            val id = row.optString("machineId")
+            if (id.isBlank() || id in approved) continue
+            out.add(row)
+        }
+        return out
+    }
+
+    /** The ids to send after the owner ticks [checked] in the dialog over [options]. */
+    fun chosenMachineIds(options: List<JSONObject>, checked: BooleanArray): JSONArray {
+        val out = JSONArray()
+        for ((i, row) in options.withIndex()) if (i < checked.size && checked[i]) out.put(row.optString("machineId"))
+        return out
+    }
+
+    fun assignMachines(cloudApi: String, token: String, memberKey: String, machineIds: JSONArray): Result =
+        request("POST", "$cloudApi/members.php", token, JSONObject().put("action", "set-member-machines").put("memberKey", memberKey).put("machineIds", machineIds))
+
+    fun openInvitedMachines(people: JSONObject?, selfId: String = "", loadUjk: (String) -> ByteArray?): JSONArray {
         val out = JSONArray()
         val memberships = people?.optJSONArray("memberships") ?: return out
         for (i in 0 until memberships.length()) {
@@ -155,6 +211,8 @@ object MesaMembers {
             if (directory.length() == 0) continue
             val opened = MesaVault.openMachines(ujk, directory)
             val labels = grantLabels(member.optJSONArray("grants") ?: defaultGrants())
+            val assigned = assignedMachineIds(member)
+            val deviceStatus = deviceStatusFor(member, selfId)
             for (j in 0 until opened.length()) {
                 val machine = opened.getJSONObject(j)
                 if (machine.optBoolean("hidden")) continue
@@ -162,6 +220,8 @@ object MesaMembers {
                 machine.put("ownerUid", ownerUid)
                 machine.put("memberKey", member.optString("memberKey"))
                 machine.put("grantLabels", labels)
+                machine.put("assignedToMe", machine.optString("machineId") in assigned)
+                machine.put("myDeviceStatus", deviceStatus)
                 out.put(machine)
             }
         }
