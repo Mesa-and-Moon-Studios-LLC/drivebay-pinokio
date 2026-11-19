@@ -152,6 +152,19 @@ test("checks wait 12 hours unless forced, and a failed fetch keeps a required up
   assert.equal(calls, 0);
   assert.equal(held, previous);
 
+  const upgraded = await checkDesktopUpdate("3.38.1", {
+    now: now + 1000,
+    previous: { ...previous, version: "3.37.2" },
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("offline");
+    },
+  });
+  assert.equal(calls, 0);
+  assert.equal(upgraded.version, "3.38.1");
+  assert.equal(upgraded.action, "optional");
+  assert.notEqual(upgraded, previous);
+
   const kept = await checkDesktopUpdate("3.35", {
     now,
     previous: { action: "required", reason: "below-minimum", latest: "3.36.4", downloadUrl: exeUrl, checkedAt: now - CHECK_INTERVAL_MS },
