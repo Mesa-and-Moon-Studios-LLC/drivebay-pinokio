@@ -328,6 +328,10 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ## Changelog
 
+### 3.38.18 (not released)
+
+Android 3.38.18 (versionCode 33818). The explorer's action bar says Move instead of Cut. Moving between machines verifies the copy before removing the original. The paste box goes away after a paste finishes or is cancelled.
+
 ### 3.38.17 (not released)
 
 Android 3.38.17 (versionCode 33817). Open my devices uses Close instead of Cancel, as do other info-only dialogs. Forget and Remote access sit side by side under the full-width Open drives button.

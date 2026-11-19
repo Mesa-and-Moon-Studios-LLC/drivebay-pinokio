@@ -11,11 +11,11 @@ function read(rel) {
   return fs.readFileSync(path.join(android, rel), "utf8");
 }
 
-test("android wrapper is version 3.38.17 and ignores secrets", () => {
+test("android wrapper is version 3.38.18 and ignores secrets", () => {
   const gradle = read("app/build.gradle.kts");
   assert.match(gradle, /applicationId = "com\.mesaandmoon\.drivebay"/);
-  assert.match(gradle, /versionCode = 33817/);
-  assert.match(gradle, /versionName = "3\.38\.17"/);
+  assert.match(gradle, /versionCode = 33818/);
+  assert.match(gradle, /versionName = "3\.38\.18"/);
   assert.equal(gradle.includes("signingConfigs"), false);
   assert.equal(gradle.includes("storePassword"), false);
   assert.equal(fs.existsSync(path.join(android, "gradlew")), true);
@@ -123,4 +123,13 @@ test("android download, tailscale, back, and port behavior is present", () => {
   assert.match(read("app/src/main/java/com/lordstryfe/drivebay/PhoneShareService.kt"), /CrashLog\.record/);
   assert.match(read("app/src/main/java/com/lordstryfe/drivebay/PhoneShareService.kt"), /bindMore/);
   assert.match(main, /phone_share_whole/);
+});
+
+test("android explorer offers Move and clears the paste box when a paste ends", () => {
+  const browser = read("app/src/main/java/com/lordstryfe/drivebay/LinkedBrowserActivity.kt");
+  assert.match(browser, /"Move" to \{ if \(canWrite\("rename"\)\) copySelection\(true\)/);
+  assert.equal(browser.includes('"Cut" to'), false);
+  assert.match(browser, /if \(!ExplorerTransfer\.keepClipboard\(outcome\)\) ExplorerClipboard\.clip = null/);
+  const transfer = read("app/src/main/java/com/lordstryfe/drivebay/ExplorerSources.kt");
+  assert.ok(transfer.indexOf("verifyTree(source, item.path") < transfer.indexOf("source.delete(item.path, item.isDir)"));
 });

@@ -193,4 +193,112 @@ class ExplorerFeaturesTest {
             otherRoot.deleteRecursively()
         }
     }
+
+    private fun twoSources(otherRoot: File): Pair<XSource, XSource> {
+        val a = LocalXSource(store, { true })
+        val bStore = FilePhoneStore(otherRoot) { true }
+        val b = object : XSource by LocalXSource(bStore, { true }) {
+            override val id = "other"
+            override val name = "Other"
+        }
+        return a to b
+    }
+
+    @Test fun crossMachineMoveVerifiesTheCopyThenRemovesTheOriginal() {
+        val otherRoot = Files.createTempDirectory("drivebay-explorer-mv").toFile()
+        try {
+            val (a, b) = twoSources(otherRoot)
+            val byId = mapOf(a.id to a, b.id to b)
+            File(root, "docs/tree/inner").mkdirs()
+            File(root, "docs/tree/inner/x.txt").writeText("xx")
+            File(root, "docs/tree/y.txt").writeText("yyy")
+            val items = listOf(
+                ExplorerClipboard.Item(a.id, a.name, "/docs/tree/", "tree", true),
+                ExplorerClipboard.Item(a.id, a.name, "/docs/a.txt", "a.txt", false),
+            )
+            val out = ExplorerTransfer.run(items, { byId[it] }, b, "/", true, emptySet(), {}, { false })
+            assertTrue(out.message, out.ok)
+            assertEquals(2, out.items)
+            assertEquals("xx", File(otherRoot, "tree/inner/x.txt").readText())
+            assertEquals("yyy", File(otherRoot, "tree/y.txt").readText())
+            assertEquals("0123456789", File(otherRoot, "a.txt").readText())
+            assertFalse(File(root, "docs/tree").exists())
+            assertFalse(File(root, "docs/a.txt").exists())
+            assertFalse(ExplorerTransfer.keepClipboard(out))
+        } finally {
+            otherRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun crossMachineMoveKeepsTheOriginalWhenTheCopyCannotBeConfirmed() {
+        val otherRoot = Files.createTempDirectory("drivebay-explorer-bad").toFile()
+        try {
+            val (a, goodB) = twoSources(otherRoot)
+            // A destination that claims every write worked but stores nothing.
+            val lying = object : XSource by goodB {
+                override fun write(path: String, input: java.io.InputStream, length: Long, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean) =
+                    DavTransfer.Result(201)
+            }
+            val byId = mapOf(a.id to a, lying.id to lying)
+            val item = ExplorerClipboard.Item(a.id, a.name, "/docs/a.txt", "a.txt", false)
+            val out = ExplorerTransfer.run(listOf(item), { byId[it] }, lying, "/", true, emptySet(), {}, { false })
+            assertFalse(out.ok)
+            assertTrue(out.message, out.message.contains("original was kept"))
+            assertEquals("0123456789", File(root, "docs/a.txt").readText())
+            // The copy attempt happened, so the paste box goes away instead of repeating it.
+            assertFalse(ExplorerTransfer.keepClipboard(out))
+
+            // A copy that is the wrong size is caught too, for a folder.
+            File(root, "docs/tree").mkdirs()
+            File(root, "docs/tree/y.txt").writeText("yyy")
+            File(otherRoot, "tree").mkdirs()
+            File(otherRoot, "tree/y.txt").writeText("y")
+            assertFalse(ExplorerTransfer.verifyTree(a, "/docs/tree/", true, goodB, "/tree/"))
+            File(otherRoot, "tree/y.txt").writeText("yyy")
+            assertTrue(ExplorerTransfer.verifyTree(a, "/docs/tree/", true, goodB, "/tree/"))
+            File(otherRoot, "tree/y.txt").delete()
+            assertFalse(ExplorerTransfer.verifyTree(a, "/docs/tree/", true, goodB, "/tree/"))
+        } finally {
+            otherRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun cancelledMoveKeepsTheOriginalAndClearsThePasteBox() {
+        val otherRoot = Files.createTempDirectory("drivebay-explorer-cancel").toFile()
+        try {
+            val (a, b) = twoSources(otherRoot)
+            val byId = mapOf(a.id to a, b.id to b)
+            val item = ExplorerClipboard.Item(a.id, a.name, "/docs/a.txt", "a.txt", false)
+            val out = ExplorerTransfer.run(listOf(item), { byId[it] }, b, "/", true, emptySet(), {}, { true })
+            assertTrue(out.cancelled)
+            assertTrue(File(root, "docs/a.txt").exists())
+            assertFalse(ExplorerTransfer.keepClipboard(out))
+        } finally {
+            otherRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun pasteBoxClearsAfterCopyAndOnlyStaysWhenNothingHappened() {
+        val otherRoot = Files.createTempDirectory("drivebay-explorer-copy").toFile()
+        try {
+            val (a, b) = twoSources(otherRoot)
+            val byId = mapOf(a.id to a, b.id to b)
+            val item = ExplorerClipboard.Item(a.id, a.name, "/docs/a.txt", "a.txt", false)
+            val copy = ExplorerTransfer.run(listOf(item), { byId[it] }, b, "/", false, emptySet(), {}, { false })
+            assertTrue(copy.ok)
+            assertFalse(ExplorerTransfer.keepClipboard(copy))
+            val gone = ExplorerTransfer.run(listOf(item), { null }, b, "/", false, emptySet(), {}, { false })
+            assertFalse(gone.ok)
+            assertTrue(ExplorerTransfer.keepClipboard(gone))
+            // Same-machine move through the host's own MOVE.
+            File(root, "docs/dest").mkdirs()
+            val same = ExplorerTransfer.run(listOf(item), { byId[it] }, a, "/docs/dest/", true, emptySet(), {}, { false })
+            assertTrue(same.message, same.ok)
+            assertTrue(File(root, "docs/dest/a.txt").exists())
+            assertFalse(File(root, "docs/a.txt").exists())
+            assertFalse(ExplorerTransfer.keepClipboard(same))
+        } finally {
+            otherRoot.deleteRecursively()
+        }
+    }
 }

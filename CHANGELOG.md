@@ -2,6 +2,12 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.38.18 (not released)
+
+- Android 3.38.18 (versionCode 33818). The in-app explorer's action bar says Move (it was labeled Cut) for one or many selected items. Move works inside one machine (the host's own MOVE), between machines, and to or from this phone. Between machines it copies first, checks every file and folder landed with the same size, and only then removes the original; if the check or the removal fails the original stays.
+- The paste box now goes away as soon as a paste finishes (copy or move) or is cancelled. Before, a finished copy left it on screen. A paste that fails before anything transfers keeps it so you can try another folder.
+- The desktop web explorer already clears its paste bar when a paste starts and was left unchanged. Desktop is still 3.38.16.
+
 ## 3.38.17 (not released)
 
 - Android 3.38.17 (versionCode 33817). The Open my devices dialog uses Close instead of Cancel, and so do other info-only dialogs (Downloads and Error log) where nothing is being canceled. Each machine's Forget and Remote access buttons sit side by side as half-width outlined buttons, with Open drives still full width.

@@ -240,6 +240,12 @@ object ExplorerTransfer {
     data class Progress(val done: Long, val total: Long, val current: String)
     data class Outcome(val ok: Boolean, val cancelled: Boolean, val message: String, val status: Int?, val items: Int)
 
+    /**
+     * Whether the paste box should stay after a paste ends. It goes away when the paste finishes, is cancelled,
+     * or got partway. Only a failure that transferred nothing keeps it, so the items can go to another folder.
+     */
+    fun keepClipboard(outcome: Outcome): Boolean = !outcome.ok && !outcome.cancelled && outcome.items == 0
+
     fun run(
         items: List<ExplorerClipboard.Item>,
         sourceOf: (String) -> XSource?,
@@ -282,6 +288,11 @@ object ExplorerTransfer {
                 if (result.cancelled) return Outcome(false, true, "", null, count)
                 if (!result.ok) return Outcome(false, false, DavBrowse.errorMessage(result.status, result.message, "copy it"), result.status, count)
                 if (move) {
+                    // The original is only removed once the copy is confirmed on the other machine.
+                    if (!verifyTree(source, item.path, item.isDir, target, dest, cancelled)) {
+                        if (cancelled()) return Outcome(false, true, "", null, count)
+                        return Outcome(false, false, "Copied, but could not confirm the copy is complete, so the original was kept.", null, count + 1)
+                    }
                     val removed = source.delete(item.path, item.isDir)
                     if (!removed.ok) return Outcome(false, false, "Copied, but could not remove the original: " + removed.message, removed.status, count)
                 }
@@ -290,6 +301,35 @@ object ExplorerTransfer {
         }
         onProgress(Progress(total.get(), total.get(), ""))
         return Outcome(true, false, "", null, count)
+    }
+
+    /** True when every file and folder under [fromPath] is present at [toPath] with the same size. */
+    internal fun verifyTree(from: XSource, fromPath: String, isDir: Boolean, to: XSource, toPath: String, cancelled: () -> Boolean = { false }, depth: Int = 0): Boolean {
+        if (cancelled() || depth > 30) return false
+        if (!isDir) {
+            val a = entryOf(from, fromPath) ?: return false
+            val b = entryOf(to, toPath) ?: return false
+            return !b.isDir && !a.isDir && a.size == b.size
+        }
+        val source = from.list(fromPath) as? XListing.Ok ?: return false
+        val copy = to.list(toPath) as? XListing.Ok ?: return false
+        val byName = copy.entries.associateBy { it.name }
+        for (entry in source.entries) {
+            val twin = byName[entry.name] ?: return false
+            if (twin.isDir != entry.isDir) return false
+            if (entry.isDir) {
+                if (!verifyTree(from, entry.path, true, to, twin.path, cancelled, depth + 1)) return false
+            } else if (entry.size != twin.size) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun entryOf(source: XSource, path: String): DavBrowse.Entry? {
+        val parent = DavBrowse.parent(path) ?: return null
+        val name = DavBrowse.nameOf(path)
+        return (source.list(parent) as? XListing.Ok)?.entries?.firstOrNull { it.name == name }
     }
 
     private fun sizeOf(source: XSource, path: String, isDir: Boolean, total: AtomicLong, depth: Int, cancelled: () -> Boolean) {

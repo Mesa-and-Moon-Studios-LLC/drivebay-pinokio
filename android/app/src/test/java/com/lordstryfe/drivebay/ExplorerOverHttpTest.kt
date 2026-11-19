@@ -91,4 +91,32 @@ class ExplorerOverHttpTest {
             phoneRoot.deleteRecursively()
         }
     }
+
+    @Test fun moveFolderOnThePhoneHostUsesMoveAndAcrossMachinesVerifiesFirst() {
+        val phoneRoot = Files.createTempDirectory("drivebay-http-mv").toFile()
+        try {
+            File(root, "Download/Album/Disc1").mkdirs()
+            File(root, "Download/Album/Disc1/t1.bin").writeBytes(ByteArray(200_000) { (it % 97).toByte() })
+            File(root, "Download/Album/cover.jpg").writeBytes(ByteArray(1234) { 7 })
+            File(root, "Archive").mkdirs()
+            val local = LocalXSource(FilePhoneStore(phoneRoot) { true }, { true })
+            val byId = mapOf(local.id to local, remote.id to remote)
+            val album = ExplorerClipboard.Item("m1", "Phone host", "/Download/Album/", "Album", true)
+            // Same machine: the host's own MOVE.
+            val same = ExplorerTransfer.run(listOf(album), { byId[it] }, remote, "/Archive/", true, emptySet(), {}, { false })
+            assertTrue(same.message, same.ok)
+            assertTrue(File(root, "Archive/Album/Disc1/t1.bin").exists())
+            assertFalse(File(root, "Download/Album").exists())
+            // Phone host to this phone: copy, verify sizes over PROPFIND, then remove the original.
+            val moved = ExplorerClipboard.Item("m1", "Phone host", "/Archive/Album/", "Album", true)
+            val across = ExplorerTransfer.run(listOf(moved), { byId[it] }, local, "/", true, emptySet(), {}, { false })
+            assertTrue(across.message, across.ok)
+            assertEquals(200_000L, File(phoneRoot, "Album/Disc1/t1.bin").length())
+            assertEquals(1234L, File(phoneRoot, "Album/cover.jpg").length())
+            assertFalse(File(root, "Archive/Album").exists())
+            assertFalse(ExplorerTransfer.keepClipboard(across))
+        } finally {
+            phoneRoot.deleteRecursively()
+        }
+    }
 }

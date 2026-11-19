@@ -796,7 +796,7 @@ class LinkedBrowserActivity : AppCompatActivity() {
                 val one = selected.size == 1
                 setButtons(
                     "Copy" to { copySelection(false) },
-                    "Cut" to { if (canWrite("rename")) copySelection(true) else toast(noWriteReason()) },
+                    "Move" to { if (canWrite("rename")) copySelection(true) else toast(noWriteReason()) },
                     "Delete" to { if (canWrite("delete")) startDelete(selectedEntries()) else toast(noWriteReason()) },
                     "\u22EF" to { selectionMenu(one) },
                 )
@@ -1003,7 +1003,9 @@ class LinkedBrowserActivity : AppCompatActivity() {
                 clip.items, { sources[it] }, target, folder, clip.move, taken,
                 { p -> j.report(p.done, p.total, p.current) }, { j.cancel.get() },
             )
-            if (clip.move && outcome.items > 0) ExplorerClipboard.clip = null
+            // The paste box goes away once a paste finishes or is cancelled. Only a failure that did
+            // nothing keeps it, so the same items can be pasted into another folder.
+            if (!ExplorerTransfer.keepClipboard(outcome)) ExplorerClipboard.clip = null
             when {
                 outcome.ok -> JobEnd(done = (if (clip.move) "Moved " else "Copied ") + (if (outcome.items == 1) "1 item." else "${outcome.items} items."))
                 outcome.cancelled -> JobEnd()
