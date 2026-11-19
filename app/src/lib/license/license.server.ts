@@ -26,13 +26,16 @@ export async function currentEntitlements() {
   return store.readEntitlements(home, { buildTs: buildTimestamp() });
 }
 
-export async function licenseContext() {
+export async function licenseContext({ withAccount = false }: { withAccount?: boolean } = {}) {
   const home = await licenseHome();
   const cloud = await import("@/lib/files/linked-cloud.mjs");
   const identity = cloud.ensureIdentity(home);
+  const account = withAccount ? await cloud.accountIdToken(home).catch(() => null) : null;
   return {
     home,
+    account: account ? { uid: account.uid, email: account.email } : null,
     ctx: {
+      token: account?.idToken || "",
       machineId: identity.machineId as string,
       name: (identity.displayName as string) || os.hostname(),
       platform: process.platform === "win32" ? "pc" : process.platform === "darwin" ? "mac" : "linux",

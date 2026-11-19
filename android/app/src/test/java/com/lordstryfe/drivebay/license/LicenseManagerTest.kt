@@ -58,9 +58,19 @@ class LicenseManagerTest {
         val devices = linkedMapOf<String, String>()
         var down = false
         var revoked = false
+        var linkedToken: String? = null
         val calls = mutableListOf<String>()
-        override fun post(action: String, body: JSONObject): HttpReply {
+        val tokens = mutableListOf<String?>()
+        private fun activation(machine: String, name: String, linked: Boolean): HttpReply {
+            if (machine !in devices && devices.size >= seats) {
+                return HttpReply(409, JSONObject().put("error", "All seats are in use.").put("code", "seats_full").put("devices", JSONArray(devices.values.map { JSONObject().put("name", it) })))
+            }
+            devices[machine] = name
+            return HttpReply(200, JSONObject().put("ok", true).put("linked", linked).put("licenseKey", minted.first).put("receipt", receipt(minted.second, machine, now0, now0 + 30 * day)))
+        }
+        override fun post(action: String, body: JSONObject, token: String?): HttpReply {
             calls += action
+            tokens += token
             if (down) return HttpReply(0, null, network = true)
             val machine = body.optString("machineId")
             if (revoked) return HttpReply(403, JSONObject().put("error", "This license was revoked.").put("code", "revoked"))
@@ -72,6 +82,23 @@ class LicenseManagerTest {
                         devices[machine] = body.optString("name")
                         HttpReply(200, JSONObject().put("ok", true).put("licenseKey", minted.first).put("receipt", receipt(minted.second, machine, now0, now0 + 30 * day)))
                     }
+                }
+                "link" -> if (token == null) HttpReply(401, JSONObject().put("error", "Sign in required.")) else {
+                    if (linkedToken != null && linkedToken != token) HttpReply(409, JSONObject().put("error", "This license is already linked to a different account.").put("code", "linked_elsewhere"))
+                    else { linkedToken = token; activation(machine, body.optString("name"), true) }
+                }
+                "account" -> when {
+                    token == null -> HttpReply(401, JSONObject().put("error", "Sign in required."))
+                    machine.isBlank() -> HttpReply(200, JSONObject().put("ok", true).put("licenses", JSONArray().also { arr ->
+                        if (linkedToken == token) arr.put(JSONObject().put("id", minted.second).put("edition", "elite").put("seats", seats).put("seatsUsed", devices.size).put("state", "active").put("devicesUnlimited", false))
+                    }))
+                    linkedToken == token -> activation(machine, body.optString("name"), true)
+                    else -> HttpReply(200, JSONObject().put("ok", true).put("linked", false).put("licenses", JSONArray()))
+                }
+                "unlink" -> if (token == null) HttpReply(401, JSONObject().put("error", "Sign in required.")) else {
+                    val was = linkedToken == token && body.optString("licenseId") == minted.second
+                    if (was) linkedToken = null
+                    HttpReply(200, JSONObject().put("ok", true).put("unlinked", was))
                 }
                 "deactivate" -> HttpReply(200, JSONObject().put("ok", true).put("released", devices.remove(machine) != null))
                 else -> HttpReply(400, JSONObject().put("error", "?"))
@@ -164,5 +191,83 @@ class LicenseManagerTest {
         raw[1] = 1
         val forged = "DBAY-" + LicenseCodec.b32Encode(raw).chunked(5).joinToString("-")
         assertEquals("bad_signature", manager(MemStorage(), server, "x-machine-0001").activate(forged).code)
+    }
+
+    @Test
+    fun linkingTiesTheLicenseToTheAccountAndAnotherPhoneGetsItWithoutACode() {
+        val server = FakeServer(3)
+        val phoneA = manager(MemStorage(), server, "phone-aaaaaaaa")
+        val ok = phoneA.activate(server.minted.first, "token-alice")
+        assertTrue(ok.message, ok.ok)
+        assertTrue(ok.linked)
+        assertEquals("link", server.calls.last())
+        assertEquals("token-alice", server.tokens.last())
+        assertEquals("elite", phoneA.state().edition)
+
+        val phoneB = manager(MemStorage(), server, "phone-bbbbbbbb")
+        assertEquals("free", phoneB.state().edition)
+        val restored = phoneB.restoreFromAccount("token-alice")
+        assertTrue(restored.message, restored.ok && restored.linked)
+        assertEquals("elite", phoneB.state().edition)
+        assertEquals("account", server.calls.last())
+    }
+
+    @Test
+    fun anAccountWithNothingLinkedGetsACleanAnswerAndNoSeat() {
+        val server = FakeServer(1)
+        val m = manager(MemStorage(), server, "phone-cccccccc")
+        val none = m.restoreFromAccount("token-carol")
+        assertTrue(none.ok)
+        assertEquals("none_linked", none.code)
+        assertEquals(0, server.devices.size)
+        assertEquals("free", m.state().edition)
+        assertEquals(emptyList<AccountLicense>(), m.accountLicenses("token-carol").licenses)
+    }
+
+    @Test
+    fun restoreNeverReplacesAWorkingLicenseAndSeatsFullIsExplained() {
+        val server = FakeServer(1)
+        val first = manager(MemStorage(), server, "phone-aaaaaaaa")
+        assertTrue(first.activate(server.minted.first, "token-alice").ok)
+        val before = server.calls.size
+        assertEquals("active", first.restoreFromAccount("token-alice").code)
+        assertEquals(before, server.calls.size)
+        val second = manager(MemStorage(), server, "phone-bbbbbbbb")
+        val full = second.restoreFromAccount("token-alice")
+        assertFalse(full.ok)
+        assertEquals("seats_full", full.code)
+        assertEquals(listOf("Test phone"), full.devices)
+        assertEquals("free", second.state().edition)
+    }
+
+    @Test
+    fun anotherAccountCannotTakeALinkedLicenseAndUnlinkFreesIt() {
+        val server = FakeServer(3)
+        val a = manager(MemStorage(), server, "phone-aaaaaaaa")
+        assertTrue(a.activate(server.minted.first, "token-alice").ok)
+        val b = manager(MemStorage(), server, "phone-bbbbbbbb")
+        val refused = b.activate(server.minted.first, "token-bob")
+        assertFalse(refused.ok)
+        assertEquals("linked_elsewhere", refused.code)
+        val listed = a.accountLicenses("token-alice")
+        assertEquals(1, listed.licenses.size)
+        assertEquals(a.storedLicenseId(), listed.licenses.first().id)
+        assertTrue(a.unlink("token-alice", listed.licenses.first().id).ok)
+        assertTrue(b.activate(server.minted.first, "token-bob").ok)
+    }
+
+    @Test
+    fun offlineFilesAreNeverLinkedAndLinkingNeedsNoSigninForPlainActivation() {
+        val server = FakeServer(1)
+        val dayNum = ((now0 - LicenseCodec.LICENSE_EPOCH) / day).toInt()
+        val offline = mint(3, 25, dayNum, 0, 0xFFFF, true).first
+        val m = manager(MemStorage(), server, "phone-aaaaaaaa")
+        val refused = m.activate(offline, "token-alice")
+        assertFalse(refused.ok)
+        assertEquals("offline_license", refused.code)
+        assertTrue(m.activate(server.minted.first).ok)
+        assertEquals(null, server.tokens.last())
+        val relink = m.linkCurrent("token-alice")
+        assertTrue(relink.message, relink.ok && relink.linked)
     }
 }

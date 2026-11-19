@@ -62,3 +62,7 @@ Upload the updated PHP (including `api/members.php` and `lib/members.php`), then
 
 No new cloud tables. Hosts already publish the member directory with `POST members.php` `action=directory`; clients now call that on heartbeat. The live license store (`licenses` in `license.sqlite`, keyed by license key and machine activations) is still not Firebase-uid-linked. Do not invent a mapping. Owner and lifetime codes stay unlimited. See `docs/linked-machines.md`.
 
+## 8. 3.39.0 licenses linked to accounts
+
+Upload `lib/license_accounts.php`, `api/license.php`, `api/license-admin.php` and `lib/members.php`. Back up `license.sqlite` first (copy the file from `~/drivebay-data/license/`). The new `license_accounts` table is created on the first request; nothing existing is altered. `license.php` needs the same Firebase settings as `machines.php` (project id `mesa-and-moon-drivebay`) for the Bearer token check. Rolling back is uploading the old PHP; the extra table is ignored.
+

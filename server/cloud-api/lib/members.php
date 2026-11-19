@@ -154,6 +154,19 @@ function drivebay_table_exists(PDO $pdo, $name) {
     return (bool) $stmt->fetchColumn();
 }
 
+function drivebay_network_linked_license_limit($ownerUid) {
+    try {
+        $file = __DIR__ . '/license_accounts.php';
+        if (!is_file($file)) {
+            return null;
+        }
+        require_once $file;
+        return drivebay_license_device_limit_for_uid($ownerUid);
+    } catch (Throwable $err) {
+        return null;
+    }
+}
+
 /**
  * 0 means unlimited. Owner and lifetime codes, or a configured unlimited uid,
  * have no cap. Pro is 3, Elite is 15, Enterprise starts at 25. User devices
@@ -163,6 +176,12 @@ function drivebay_network_device_limit(PDO $pdo, $ownerUid) {
     $config = function_exists('drivebay_config') ? drivebay_config() : array();
     if (!empty($config['unlimited_uids']) && in_array($ownerUid, (array) $config['unlimited_uids'], true)) {
         return 0;
+    }
+    // The live license store: a license the owner linked to their account (license_accounts in license.sqlite).
+    // null means nothing is linked or licensing is not set up here, so the older table below still applies.
+    $linked = drivebay_network_linked_license_limit($ownerUid);
+    if ($linked !== null) {
+        return $linked;
     }
     if (!drivebay_table_exists($pdo, 'drivebay_licenses')) {
         return 0;

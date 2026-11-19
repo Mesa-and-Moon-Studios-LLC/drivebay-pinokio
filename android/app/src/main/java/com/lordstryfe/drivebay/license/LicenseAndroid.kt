@@ -22,7 +22,7 @@ class PrefsLicenseStorage(context: Context) : LicenseStorage {
 }
 
 class UrlLicenseHttp(private val api: String = LicenseConfig.API) : LicenseHttp {
-    override fun post(action: String, body: JSONObject): HttpReply {
+    override fun post(action: String, body: JSONObject, token: String?): HttpReply {
         val connection = (URL("$api?action=$action").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -30,6 +30,8 @@ class UrlLicenseHttp(private val api: String = LicenseConfig.API) : LicenseHttp 
             setRequestProperty("Accept", "application/json")
             // The host firewall refuses browser-looking agents on POST, so say who we are.
             setRequestProperty("User-Agent", "Drivebay/${BuildConfig.VERSION_NAME} (license)")
+            // Account actions (link, account, unlink) are signed in with the Mesa and Moon ID token.
+            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
             connectTimeout = 10000
             readTimeout = 10000
         }

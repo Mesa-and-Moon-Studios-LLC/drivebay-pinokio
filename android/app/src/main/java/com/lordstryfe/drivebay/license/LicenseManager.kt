@@ -22,7 +22,7 @@ interface LicenseStorage {
 data class HttpReply(val status: Int, val json: JSONObject?, val network: Boolean = false)
 
 interface LicenseHttp {
-    fun post(action: String, body: JSONObject): HttpReply
+    fun post(action: String, body: JSONObject, token: String? = null): HttpReply
 }
 
 data class EditionState(
@@ -37,7 +37,20 @@ data class EditionState(
     fun can(feature: String) = EditionPolicy.allows(edition, feature)
 }
 
-data class ActionResult(val ok: Boolean, val message: String, val code: String = "", val devices: List<String> = emptyList(), val offline: Boolean = false, val released: Boolean = false)
+data class ActionResult(
+    val ok: Boolean,
+    val message: String,
+    val code: String = "",
+    val devices: List<String> = emptyList(),
+    val offline: Boolean = false,
+    val released: Boolean = false,
+    val linked: Boolean = false,
+)
+
+/** A license linked to the signed-in account, as the license server describes it. */
+data class AccountLicense(val id: String, val edition: String, val seats: Int, val seatsUsed: Int, val state: String, val devicesUnlimited: Boolean)
+
+data class AccountLicenses(val ok: Boolean, val message: String, val licenses: List<AccountLicense> = emptyList())
 
 /** Judge, activate, refresh and deactivate a license on the phone. Blocking: call activate/refresh/deactivate off the main thread. */
 class LicenseManager(
@@ -87,7 +100,14 @@ class LicenseManager(
         .put("platform", "phone")
         .put("appVersion", appVersion)
 
-    fun activate(input: String): ActionResult {
+    private fun bodyNoKey() = JSONObject()
+        .put("machineId", machineId())
+        .put("name", deviceName())
+        .put("platform", "phone")
+        .put("appVersion", appVersion)
+
+    /** Enter a code or key. With [linkToken] (a Mesa and Moon ID token) the license is also tied to that account. */
+    fun activate(input: String, linkToken: String? = null): ActionResult {
         val now = clock()
         val text = LicenseCodec.extractKeyInput(input)
         val kind = LicenseCodec.classify(text)
@@ -97,11 +117,12 @@ class LicenseManager(
             if (!local.ok) return ActionResult(false, "That license key did not verify. Check it for typos, or ask for a new one.", "bad_signature")
             if (LicenseCodec.state(local.license!!, now) == "expired") return ActionResult(false, "That license has expired.", "expired")
             if (local.license.offline) {
+                if (linkToken != null) return ActionResult(false, "Offline license files are not linked to accounts. Use the file on each device.", "offline_license")
                 storage.save(LicenseRecord(text.filter { !it.isWhitespace() }, "", now))
                 return ActionResult(true, "License file accepted.", offline = true)
             }
         }
-        val reply = http.post("activate", body(text))
+        val reply = if (linkToken != null) http.post("link", body(text), linkToken) else http.post("activate", body(text))
         if (reply.network) return ActionResult(false, "Could not reach the license server. Check your connection and try again.", "network")
         val json = reply.json
         if (reply.status !in 200..299 || json == null) {
@@ -114,7 +135,67 @@ class LicenseManager(
         val receiptOk = LicenseCodec.verifyReceipt(receipt, machineId(), publicKeys, now)
         if (!verified.ok || !receiptOk.ok) return ActionResult(false, "The license server's answer did not verify, so it was not saved.", "bad_server_answer")
         storage.save(LicenseRecord(key, receipt, now))
-        return ActionResult(true, "Activated.")
+        return ActionResult(true, if (linkToken != null) "Activated and linked to your account." else "Activated.", linked = linkToken != null && json.optBoolean("linked"))
+    }
+
+    /** Link the license already working on this phone to the signed-in account. */
+    fun linkCurrent(token: String): ActionResult {
+        val record = storage.load() ?: return ActionResult(false, "No license is active on this phone.", "none")
+        return activate(record.key, token)
+    }
+
+    /**
+     * The signed-in account's own license, onto this phone, with no code typed. Never replaces a license that is
+     * already working here. An account with nothing linked is a clean answer (code "none_linked") and uses no seat.
+     */
+    fun restoreFromAccount(token: String): ActionResult {
+        val now = clock()
+        if (state(now).status == "active") return ActionResult(true, "A license is already working on this phone.", "active")
+        val reply = http.post("account", bodyNoKey(), token)
+        if (reply.network) return ActionResult(false, "Could not reach the license server. Check your connection and try again.", "network")
+        val json = reply.json
+        if (reply.status !in 200..299 || json == null) {
+            val devices = json?.optJSONArray("devices")?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).optString("name").ifBlank { "a device" } } } ?: emptyList()
+            return ActionResult(false, json?.optString("error").orEmpty().ifBlank { "The license server said no." }, json?.optString("code").orEmpty(), devices)
+        }
+        if (!json.optBoolean("linked")) return ActionResult(true, "No license is linked to this account yet.", "none_linked")
+        val key = json.optString("licenseKey")
+        val receipt = json.optString("receipt")
+        val verified = LicenseCodec.verifyKey(key, publicKeys)
+        val receiptOk = LicenseCodec.verifyReceipt(receipt, machineId(), publicKeys, now)
+        if (!verified.ok || !receiptOk.ok) return ActionResult(false, "The license server's answer did not verify, so it was not saved.", "bad_server_answer")
+        storage.save(LicenseRecord(key, receipt, now))
+        return ActionResult(true, "Your account's license is active on this phone.", linked = true)
+    }
+
+    /** Licenses linked to the signed-in account. Asking uses no seat. */
+    fun accountLicenses(token: String): AccountLicenses {
+        val reply = http.post("account", JSONObject(), token)
+        if (reply.network) return AccountLicenses(false, "Could not reach the license server.")
+        val json = reply.json
+        if (reply.status !in 200..299 || json == null) return AccountLicenses(false, json?.optString("error").orEmpty().ifBlank { "The license server said no." })
+        val arr = json.optJSONArray("licenses")
+        val rows = if (arr == null) emptyList() else (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            AccountLicense(o.optString("id"), o.optString("edition"), o.optInt("seats"), o.optInt("seatsUsed"), o.optString("state"), o.optBoolean("devicesUnlimited"))
+        }
+        return AccountLicenses(true, "", rows)
+    }
+
+    /** Release a license from the account (for a transfer). Devices already activated keep working. */
+    fun unlink(token: String, licenseId: String): ActionResult {
+        val reply = http.post("unlink", JSONObject().put("licenseId", licenseId), token)
+        if (reply.network) return ActionResult(false, "Could not reach the license server. Check your connection and try again.", "network")
+        val json = reply.json
+        if (reply.status !in 200..299 || json == null) return ActionResult(false, json?.optString("error").orEmpty().ifBlank { "The license server said no." }, json?.optString("code").orEmpty())
+        return ActionResult(true, if (json.optBoolean("unlinked")) "Removed from your account. Devices already activated keep working." else "That license was not linked to your account.")
+    }
+
+    /** The id of the license stored on this phone, or "". */
+    fun storedLicenseId(): String {
+        val record = storage.load() ?: return ""
+        val check = LicenseCodec.verifyKey(record.key, publicKeys)
+        return if (check.ok) check.license!!.id else ""
     }
 
     fun refresh(): ActionResult {

@@ -167,6 +167,14 @@ async function bearer(home, config, fetchImpl) {
   return saveAccount(home, { ...account, ...next });
 }
 
+/** The signed-in account's current ID token (refreshed when near expiry), or null when signed out or offline. */
+export async function accountIdToken(home, fetchImpl = fetch) {
+  const config = loadFirebaseConfig(home);
+  if (!config?.ready) return null;
+  const account = await bearer(home, config, fetchImpl).catch(() => null);
+  return account?.idToken ? { idToken: account.idToken, uid: account.uid || "", email: account.email || "" } : null;
+}
+
 export async function pushVaultWraps(home, wraps, fetchImpl = fetch) {
   const config = loadFirebaseConfig(home);
   if (!config?.ready) return { ok: false, error: "Mesa and Moon sign-in is not configured on this machine." };

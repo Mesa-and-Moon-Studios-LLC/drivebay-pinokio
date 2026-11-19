@@ -213,7 +213,7 @@ export function extractKeyInput(text) {
   return raw;
 }
 
-async function postLicense(action, body, { fetchImpl = fetch, api = LICENSE_API, version = "", timeoutMs = 10000 } = {}) {
+async function postLicense(action, body, { fetchImpl = fetch, api = LICENSE_API, version = "", timeoutMs = 10000, token = "" } = {}) {
   let response;
   try {
     response = await fetchImpl(`${api}?action=${action}`, {
@@ -223,6 +223,8 @@ async function postLicense(action, body, { fetchImpl = fetch, api = LICENSE_API,
         accept: "application/json",
         // The host's firewall refuses browser-looking agents on POST, so say who we are.
         "user-agent": `Drivebay/${version || "app"} (license)`,
+        // Account actions (link, account, unlink) are signed in with the Mesa and Moon ID token.
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -244,7 +246,7 @@ async function postLicense(action, body, { fetchImpl = fetch, api = LICENSE_API,
  * Enter a purchase code, license key, or license file text.
  * Purchase codes and online keys go to the server. An offline-flagged key (air-gapped Enterprise) is checked locally only.
  */
-export async function activateLicense(home, input, ctx) {
+export async function activateLicense(home, input, ctx, { link = false } = {}) {
   const now = ctx.now ?? Math.floor(Date.now() / 1000);
   const publicKeys = ctx.publicKeys ?? LICENSE_PUBLIC_KEYS;
   const text = extractKeyInput(input);
@@ -255,12 +257,14 @@ export async function activateLicense(home, input, ctx) {
     if (!local.ok) return { ok: false, error: "That license key did not verify. Check it for typos, or ask for a new one.", code: "bad_signature" };
     if (licenseState(local.license, now) === "expired") return { ok: false, error: "That license has expired.", code: "expired" };
     if (local.license.offline) {
+      if (link) return { ok: false, error: "Offline license files are not linked to accounts. Use the file on each machine.", code: "offline_license" };
       saveLicenseRecord(home, { key: text.replace(/\s+/g, ""), receipt: "", lastCheckAt: now, activatedAt: now });
       return { ok: true, offline: true, license: local.license };
     }
   }
+  if (link && !ctx.token) return { ok: false, error: "Sign in to Mesa and Moon first to link a license to your account.", code: "signed_out" };
   const sent = await postLicense(
-    "activate",
+    link ? "link" : "activate",
     { key: text, machineId: ctx.machineId, name: ctx.name || "", platform: ctx.platform || "desktop", appVersion: ctx.version || "" },
     ctx,
   );
@@ -272,7 +276,64 @@ export async function activateLicense(home, input, ctx) {
     return { ok: false, error: "The license server's answer did not verify, so it was not saved.", code: "bad_server_answer" };
   }
   saveLicenseRecord(home, { key, receipt: sent.data.receipt, lastCheckAt: now, activatedAt: now });
-  return { ok: true, license: verified.license, seatsUsed: sent.data.license?.seatsUsed };
+  return { ok: true, license: verified.license, seatsUsed: sent.data.license?.seatsUsed, linked: sent.data.linked === true };
+}
+
+/** Enter a code or key and tie its license to the signed-in account (and activate this machine). */
+export function linkLicenseToAccount(home, input, ctx) {
+  return activateLicense(home, input, ctx, { link: true });
+}
+
+/**
+ * The signed-in account's own license, onto this machine, with no code typed.
+ * Never replaces a license that is already working here. Returns { ok, linked } where linked is false
+ * when the account has nothing linked (that is not an error and uses no seat).
+ */
+export async function restoreAccountLicense(home, ctx) {
+  if (!ctx.token) return { ok: false, error: "Sign in to Mesa and Moon first.", code: "signed_out" };
+  const now = ctx.now ?? Math.floor(Date.now() / 1000);
+  const publicKeys = ctx.publicKeys ?? LICENSE_PUBLIC_KEYS;
+  const record = loadLicenseRecord(home);
+  if (record) {
+    const state = evaluateLicense(record, { machineId: ctx.machineId, now, buildTs: ctx.buildTs ?? null, publicKeys });
+    if (state.status === "active") return { ok: true, linked: false, skipped: "active" };
+  }
+  const sent = await postLicense(
+    "account",
+    { machineId: ctx.machineId, name: ctx.name || "", platform: ctx.platform || "desktop", appVersion: ctx.version || "" },
+    ctx,
+  );
+  if (!sent.ok) return { ok: false, network: sent.network === true, error: sent.error, code: sent.code, devices: sent.data?.devices, seats: sent.data?.seats };
+  if (sent.data.linked !== true) return { ok: true, linked: false };
+  const key = sent.data.licenseKey;
+  const verified = verifyLicenseKey(key, publicKeys);
+  const receipt = verifyReceipt(sent.data.receipt, ctx.machineId, publicKeys, now);
+  if (!verified.ok || !receipt.ok) return { ok: false, error: "The license server's answer did not verify, so it was not saved.", code: "bad_server_answer" };
+  saveLicenseRecord(home, { key, receipt: sent.data.receipt, lastCheckAt: now, activatedAt: now });
+  return { ok: true, linked: true, license: verified.license, seatsUsed: sent.data.license?.seatsUsed };
+}
+
+/** Licenses linked to the signed-in account (no seat is used by asking). */
+export async function listAccountLicenses(ctx) {
+  if (!ctx.token) return { ok: false, error: "Sign in to Mesa and Moon first.", code: "signed_out", licenses: [] };
+  const sent = await postLicense("account", {}, ctx);
+  if (!sent.ok) return { ok: false, network: sent.network === true, error: sent.error, code: sent.code, licenses: [] };
+  return { ok: true, licenses: Array.isArray(sent.data.licenses) ? sent.data.licenses : [] };
+}
+
+/** Release a license from the account, for example to move it to another account. Devices stay activated. */
+export async function unlinkAccountLicense(ctx, licenseId) {
+  if (!ctx.token) return { ok: false, error: "Sign in to Mesa and Moon first.", code: "signed_out" };
+  const sent = await postLicense("unlink", { licenseId }, ctx);
+  if (!sent.ok) return { ok: false, error: sent.error, code: sent.code };
+  return { ok: true, unlinked: sent.data.unlinked === true };
+}
+
+/** The license id (hex) of the stored key, or "". */
+export function storedLicenseId(record, publicKeys = LICENSE_PUBLIC_KEYS) {
+  if (!record?.key) return "";
+  const checked = verifyLicenseKey(record.key, publicKeys);
+  return checked.ok ? checked.license.id : "";
 }
 
 /** Renew the receipt. Network trouble keeps the current state. A revoked or unknown license is removed. */

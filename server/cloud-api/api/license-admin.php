@@ -2,10 +2,11 @@
 /**
  * Drivebay licensing admin API. POST JSON {action, ...} with header X-Drivebay-Admin: <token>.
  * The token is random and only its SHA-256 is stored (config.json, outside the web root).
- * Actions: mint, code, list, revoke, unrevoke, seats, release, outbox, outbox-purge.
+ * Actions: mint, code, list, revoke, unrevoke, seats, release, link, unlink, outbox, outbox-purge.
  */
 require dirname(__DIR__) . '/lib/bootstrap.php';
 require dirname(__DIR__) . '/lib/license_orders.php';
+require dirname(__DIR__) . '/lib/license_accounts.php';
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
     drivebay_fail(405, 'Method not allowed.');
@@ -57,7 +58,10 @@ try {
     }
     if ($action === 'list') {
         $what = (string) ($in['what'] ?? 'licenses');
-        $tables = ['licenses' => 'licenses ORDER BY created_at DESC', 'codes' => 'codes ORDER BY created_at DESC', 'orders' => 'orders ORDER BY created_at DESC', 'activations' => 'activations ORDER BY last_seen DESC'];
+        $tables = ['licenses' => 'licenses ORDER BY created_at DESC', 'codes' => 'codes ORDER BY created_at DESC', 'orders' => 'orders ORDER BY created_at DESC', 'activations' => 'activations ORDER BY last_seen DESC', 'links' => 'license_accounts ORDER BY linked_at DESC'];
+        if ($what === 'links') {
+            drivebay_license_accounts_schema($pdo);
+        }
         if (!isset($tables[$what])) {
             drivebay_fail(400, 'Unknown list.');
         }
@@ -82,6 +86,12 @@ try {
     }
     if ($action === 'release') {
         drivebay_json(['ok' => true, 'released' => drivebay_license_release_seat($ctx, (string) ($in['id'] ?? ''), (string) ($in['machine'] ?? ''))]);
+    }
+    if ($action === 'link') {
+        drivebay_json(['ok' => true, 'linked' => drivebay_license_admin_link($ctx, (string) ($in['id'] ?? ''), (string) ($in['uid'] ?? ''), (string) ($in['email'] ?? ''))]);
+    }
+    if ($action === 'unlink') {
+        drivebay_json(['ok' => true, 'unlinked' => drivebay_license_admin_unlink($ctx, (string) ($in['id'] ?? ''))]);
     }
     if ($action === 'outbox') {
         drivebay_json(['ok' => true, 'rows' => $pdo->query('SELECT * FROM outbox ORDER BY id DESC LIMIT 100')->fetchAll()]);

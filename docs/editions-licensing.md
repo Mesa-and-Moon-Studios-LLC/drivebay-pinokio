@@ -145,6 +145,19 @@ Test it without any payment provider, using the built-in fake provider (needs `p
 
 Where it runs: the computer that opens the door enforces (`linked-http.mjs` returns 402 and treats remote access as off when not entitled). The controlling device also pre-checks so either side can show the upgrade prompt.
 
+## 6b. Licenses linked to accounts (3.39.0)
+
+A license can be tied to a Firebase uid so it follows the signed-in Mesa and Moon account across devices.
+
+- **Link**: signed in, the person enters a purchase code or key and chooses Link to my account (`POST license.php?action=link`, Bearer = Firebase ID token). This also activates that device. The proof is the code or key itself. Nothing is linked by matching an email address or a machine hash, so nobody can claim a license they do not hold.
+- **Restore**: after sign in, a device with no working license calls `action=account` with its machine id. The server picks the best linked license (highest edition, then latest updates), activates the device and returns key and receipt. A device that already has a working license is left alone. An account with nothing linked gets `linked:false` and no seat is used.
+- **List / unlink**: `action=account` with no machine id lists linked licenses, `action=unlink` releases one (the account can only unlink its own). Devices already activated keep their receipts until they expire.
+- **One license, one account**: a license linked to another uid is refused (`linked_elsewhere`). Unlink first, or an admin can move it: `license-admin.mjs link <licenseId> <firebaseUid> [email]` / `unlink <licenseId>`.
+- **Allowed providers**: password, Google and Apple Firebase sign-ins (same check as `machines.php`).
+- **Device caps** (`lib/members.php`): the account's device and invited-user cap is read from its linked license (Pro 3, Elite 15, Enterprise 25+ in one pool). Accounts with no linked license stay unlimited, as before. Owner and lifetime codes stay unlimited.
+- Offline Enterprise files are never linked. Everything is additive: a new `license_accounts` table, existing tables and flows untouched, local license activation without sign-in still works.
+- Hide My Email (Apple): the uid is what is linked, so an Apple relay address does not matter for licenses. It does matter for invitations matched by email; see docs/linked-machines.md.
+
 ## 7. Enterprise self-host
 
 Kit in `server/enterprise/` (see its README for the short admin guide): `install.sh`, `docker-compose.yml`, `Dockerfile` (PHP 8.3 + Apache), `license-gate.php` as `auto_prepend_file`.
@@ -177,7 +190,9 @@ Kit in `server/enterprise/` (see its README for the short admin guide): `install
 | PHP license server | `php server/cloud-api/tests/license_test.php` (90 checks) | pass |
 | Enterprise gate (unit and php -S) | `php server/cloud-api/tests/gate_test.php` (25 checks) | pass |
 | JS client and admin CLI against PHP over HTTP | `node --test installer/license-server.e2e.test.mjs` | pass |
-| Kotlin (codec, manager, policy) | `cd android && ./gradlew :app:testDebugUnitTest --tests 'com.lordstryfe.drivebay.license.*'` | 15 pass |
+| Kotlin (codec, manager, policy, account link) | `cd android && ./gradlew :app:testDebugUnitTest` | 197 pass in total, 5 new for account linking |
+| PHP account links | `php server/cloud-api/tests/accounts_test.php` (29 checks), `accounts_members_test.php` (7) | pass |
+| JS account linking | `node --test installer/license-account.test.mjs` | 5 pass |
 
 When PHP has no ext-sodium, set `SODIUM_COMPAT_AUTOLOAD` to paragonie/sodium_compat's `autoload.php`. Tests cover key generation and verification, tampered and wrong-signer keys, expiry, updates window, seat limits (seats_full, deactivate frees a seat), receipts bound to a machine, revocation, and webhook idempotency (replay, double order, refund).
 

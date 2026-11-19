@@ -2,6 +2,16 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.39.0 (not released)
+
+- Editions licensing is merged into this branch (Free, Pro, Elite, Enterprise; signed license keys, purchase codes, seat receipts, offline Enterprise files). Remote access, public access and shared-folder counts follow the edition. Nothing else changes for Free users.
+- Licenses can now follow the signed-in Mesa and Moon account (Firebase uid). Sign in, enter a purchase code or key once and choose to link it, and every other device you sign in on picks the license up by itself, with no code to type. Linking only happens when the person presents the code or key; Drivebay never guesses a license from an email address. Unlink releases it so it can move to another account. Offline Enterprise files are not linked.
+- The invited-user and device caps (Pro 3, Elite 15, Enterprise 25+) now count a linked account's devices against its linked license. Accounts with no linked license stay unlimited, exactly as before. Owner and lifetime codes stay unlimited.
+- Desktop: Settings, Edition and license shows Link to my account, This account's licenses and Unlink, and restores the account license after sign in. Android: the Edition and license dialog has the same actions, and restores quietly after sign in.
+- Sign in with Apple was already on both clients next to Google and email. It uses the same Firebase Apple provider and the same backend token check. No code change was needed. See docs/linked-machines.md for the Apple setup facts.
+- Server (not deployed by the app): new `license_accounts` table and `link`, `account`, `unlink` actions on `license.php` (Firebase bearer token required), link/unlink in `license-admin.php` and `license-admin.mjs`. See server/cloud-api/DEPLOY.md section 8.
+- Desktop 3.39.0, Android 3.39.0 (versionCode 33900).
+
 ## 3.38.18 (not released)
 
 - Android 3.38.18 (versionCode 33818). The in-app explorer's action bar says Move (it was labeled Cut) for one or many selected items. Move works inside one machine (the host's own MOVE), between machines, and to or from this phone. Between machines it copies first, checks every file and folder landed with the same size, and only then removes the original; if the check or the removal fails the original stays.

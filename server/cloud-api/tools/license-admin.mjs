@@ -12,7 +12,8 @@
  *   license-admin.mjs promo --edition pro --seats 1 --months 12 --max 50 [--code-expires-days 30] [--note "launch"]
  *   license-admin.mjs mint  --edition elite --seats 65535 --perpetual --lifetime-updates [--label "Aaron"]
  *   license-admin.mjs enterprise-file --org "Acme Corp" --seats 250 (--months 12 | --perpetual --updates-months 12) --out acme.dbaylicense
- *   license-admin.mjs list [licenses|codes|orders|activations] | seats <licenseId> | release <licenseId> <machineRef>
+ *   license-admin.mjs list [licenses|codes|orders|activations|links] | seats <licenseId> | release <licenseId> <machineRef>
+ *   license-admin.mjs link <licenseId> <firebaseUid> [email] | unlink <licenseId>   (tie a license to a signed-in account by hand)
  *   license-admin.mjs revoke <licenseId> [reason] | unrevoke <licenseId> | outbox | outbox-purge
  *   --json prints raw JSON.
  */
@@ -145,6 +146,15 @@ async function main() {
     case "release": {
       const data = await call({ action: "release", id: positional[0], machine: positional[1] });
       return show(data, () => console.log(`released ${data.released}`));
+    }
+    case "link": {
+      if (!positional[0] || !positional[1]) die("Usage: link <licenseId> <firebaseUid> [email]");
+      const data = await call({ action: "link", id: positional[0], uid: positional[1], email: positional[2] || "" });
+      return show(data, () => console.log("linked"));
+    }
+    case "unlink": {
+      const data = await call({ action: "unlink", id: positional[0] });
+      return show(data, () => console.log(data.unlinked ? "unlinked" : "nothing was linked"));
     }
     case "revoke": {
       const data = await call({ action: "revoke", id: positional[0], reason: positional.slice(1).join(" ") });

@@ -10,6 +10,10 @@ On this PC, open Settings. **Continue with Google**, **Continue with Apple**, an
 
 Email can create an account, sign in, sign out, and send a password reset email. The password goes to Firebase and is not written on this machine. Drivebay stores the Firebase ID token and refresh token in `mesa-account.json`, the same file Google and Apple use. An email that already belongs to Google or Apple is not a second account. Drivebay does not add a password onto that login. It tells you to use the Google or Apple button, so My devices, registration, the hidden flag, and shared folders stay on that one uid.
 
+**Apple.** Continue with Apple goes through the same Firebase page as Google (`drivebay-signin.html` on the project's firebaseapp.com domain), on desktop and Android. The server accepts the `apple.com` provider next to `google.com` and password. Setup that only the Apple Developer account owner can do: the Services ID `com.mesaandmoon.drivebay.signin` with the Return URL `https://mesa-and-moon-drivebay.firebaseapp.com/__/auth/handler`, and a Sign in with Apple key whose Team ID, Key ID and private key are entered in Firebase, Authentication, Sign-in method, Apple. Hide My Email: if a person chooses it, Apple gives Firebase a private relay address, so an invitation sent to their real address will not match. Ask them to choose Share My Email when they sign in with Apple. Licenses are linked by uid and are not affected.
+
+**Licenses.** Signed in, Settings, Edition and license can link a purchase code to the account so it follows you to your other devices; see docs/editions-licensing.md section 6b.
+
 Signing in registers this machine. It repeats about once a minute while Drivebay is running so the others can see it as online (last seen within two minutes).
 
 ## My devices

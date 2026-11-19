@@ -82,6 +82,8 @@ object MesaPanel {
         register(activity)
         refresh(activity, activity.findViewById(R.id.mesaStatus))
         toast(activity, "Signed in to Mesa and Moon")
+        // The account's license follows the person. Quiet when it has none.
+        com.lordstryfe.drivebay.license.EditionPanel.restoreQuietly(activity)
     }
 
     private fun start(activity: Activity, provider: String) {
@@ -1098,6 +1100,15 @@ object MesaPanel {
                 connection.disconnect()
             }
         }
+    }
+
+    /** The signed-in account's email, or null when signed out. Safe on the main thread. */
+    fun accountEmail(activity: Activity): String? = loadSession(activity)?.second
+
+    /** A fresh Firebase ID token for account calls such as linking a license, or null when signed out. Call off the main thread. */
+    fun accountToken(activity: Activity): String? {
+        val config = loadConfig(activity) ?: return null
+        return freshToken(activity, config, false)
     }
 
     private fun loadSession(activity: Activity): Pair<String, String>? {

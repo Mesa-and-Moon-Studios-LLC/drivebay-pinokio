@@ -328,6 +328,10 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ## Changelog
 
+### 3.39.0 (not released)
+
+Editions licensing merged. A license can be linked to the signed-in Mesa and Moon account so it follows you to your other devices. Desktop 3.39.0, Android 3.39.0 (versionCode 33900). Sign in with Apple was already available.
+
 ### 3.38.18 (not released)
 
 Android 3.38.18 (versionCode 33818). The explorer's action bar says Move instead of Cut. Moving between machines verifies the copy before removing the original. The paste box goes away after a paste finishes or is cancelled.

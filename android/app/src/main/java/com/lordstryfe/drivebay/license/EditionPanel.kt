@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.InputType
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -36,8 +37,27 @@ object EditionPanel {
             .show()
     }
 
+    /** After sign-in or on open: if the account has a license and none works here, take it. Says something only when it changes. */
+    fun restoreQuietly(activity: Activity) {
+        if (MesaPanel.accountEmail(activity) == null) return
+        thread(name = "drivebay-license-restore") {
+            val token = MesaPanel.accountToken(activity) ?: return@thread
+            val result = manager(activity).restoreFromAccount(token)
+            activity.runOnUiThread {
+                if (result.ok && result.linked) {
+                    Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+                    activity.findViewById<android.widget.Button>(com.lordstryfe.drivebay.R.id.editionButton)?.text = "Edition: " + currentEdition(activity).name
+                } else if (!result.ok && result.code == "seats_full") {
+                    val extra = if (result.devices.isNotEmpty()) " In use on: " + result.devices.joinToString(", ") + "." else ""
+                    Toast.makeText(activity, result.message + extra, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     fun show(activity: Activity) {
         val state = manager(activity).state()
+        val email = MesaPanel.accountEmail(activity)
         val date = DateFormat.getDateInstance(DateFormat.MEDIUM)
         val lines = StringBuilder()
         lines.append("Edition: ").append(state.name)
@@ -52,6 +72,7 @@ object EditionPanel {
             lines.append("\n\nFree links all your own machines, mounts them as drives, and shares up to 3 folders. Pro and Elite add time-limited remote access, public access over your own port forward, and more shared folders.")
         }
         if (state.detail.isNotBlank()) lines.append("\n\n").append(state.detail)
+        lines.append("\n\n").append(if (email != null) "Signed in as $email. A license linked to this account follows you to every device you sign in on." else "Sign in to Mesa and Moon (Google, Apple or email) to link a license to your account, so it follows you across devices.")
         val input = EditText(activity).apply {
             hint = "DBAY-XXXX-XXXX-XXXX-XXXX"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -59,14 +80,19 @@ object EditionPanel {
             val clip = (activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
             if (LicenseCodec.classify(clip).isNotEmpty()) setText(clip.trim())
         }
+        val linkBox = CheckBox(activity).apply {
+            text = "Link to my account"
+            isChecked = true
+        }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 0)
             addView(TextView(activity).apply { text = lines.toString() })
             addView(input)
+            if (email != null) addView(linkBox)
             addView(TextView(activity).apply {
                 textSize = 12f
-                text = "Activation sends the code, a random phone id and this phone's model to Mesa and Moon so devices can be counted. It never sends file names or contents."
+                text = "Activation sends the code, a random phone id and this phone's model to Mesa and Moon so devices can be counted. Linking also sends your account id (not your password). It never sends file names or contents."
             })
         }
         val builder = AlertDialog.Builder(activity)
@@ -74,7 +100,11 @@ object EditionPanel {
             .setView(box)
             .setPositiveButton("Activate") { _, _ ->
                 val text = input.text.toString()
-                runAsync(activity, "Activating…") { manager(activity).activate(text) }
+                val link = email != null && linkBox.isChecked
+                runAsync(activity, "Activating…") {
+                    val token = if (link) MesaPanel.accountToken(activity) else null
+                    if (link && token == null) ActionResult(false, "Sign in to Mesa and Moon again to link a license.", "signed_out") else manager(activity).activate(text, token)
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
         if (state.license != null) {
@@ -88,14 +118,37 @@ object EditionPanel {
     }
 
     private fun more(activity: Activity, state: EditionState) {
-        val items = if (state.license?.offline == true) arrayOf("Deactivate this phone") else arrayOf("Refresh now", "Deactivate this phone")
+        val signedIn = MesaPanel.accountEmail(activity) != null
+        val offline = state.license?.offline == true
+        val items = mutableListOf<String>()
+        if (!offline) items.add("Refresh now")
+        items.add("Deactivate this phone")
+        if (signedIn && !offline && state.status == "active") {
+            items.add("Link this license to my account")
+            items.add("Unlink from my account")
+        }
+        if (signedIn && state.status != "active") items.add("Use my account's license")
         AlertDialog.Builder(activity)
-            .setItems(items) { _, which ->
-                val label = items[which]
-                if (label.startsWith("Refresh")) runAsync(activity, "Refreshing…") { manager(activity).refresh() }
-                else runAsync(activity, "Deactivating…") {
-                    val soft = manager(activity).deactivate(false)
-                    if (!soft.ok && soft.code == "network") manager(activity).deactivate(true) else soft
+            .setItems(items.toTypedArray()) { _, which ->
+                when (items[which]) {
+                    "Refresh now" -> runAsync(activity, "Refreshing…") { manager(activity).refresh() }
+                    "Deactivate this phone" -> runAsync(activity, "Deactivating…") {
+                        val soft = manager(activity).deactivate(false)
+                        if (!soft.ok && soft.code == "network") manager(activity).deactivate(true) else soft
+                    }
+                    "Link this license to my account" -> runAsync(activity, "Linking…") {
+                        val token = MesaPanel.accountToken(activity) ?: return@runAsync ActionResult(false, "Sign in to Mesa and Moon again first.", "signed_out")
+                        manager(activity).linkCurrent(token)
+                    }
+                    "Unlink from my account" -> runAsync(activity, "Unlinking…") {
+                        val token = MesaPanel.accountToken(activity) ?: return@runAsync ActionResult(false, "Sign in to Mesa and Moon again first.", "signed_out")
+                        val id = manager(activity).storedLicenseId()
+                        if (id.isEmpty()) ActionResult(false, "No license is active on this phone.", "none") else manager(activity).unlink(token, id)
+                    }
+                    else -> runAsync(activity, "Checking your account…") {
+                        val token = MesaPanel.accountToken(activity) ?: return@runAsync ActionResult(false, "Sign in to Mesa and Moon again first.", "signed_out")
+                        manager(activity).restoreFromAccount(token)
+                    }
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
