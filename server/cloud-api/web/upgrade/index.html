@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<title>Drivebay editions</title>
+<style>
+:root{--night:#0a1f38;--deep:#071528;--ink:#efe7f2;--muted:#a3abc8;--gold:#e6c56a;--line:rgba(230,197,106,.25);--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--sans);background:var(--deep);color:var(--ink);line-height:1.5}
+main{max-width:1040px;margin:0 auto;padding:40px 20px 80px}
+h1{font-size:2rem;margin:0 0 6px}
+.lede{color:var(--muted);max-width:62ch;margin:0 0 28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+.card{border:1px solid var(--line);border-radius:14px;padding:18px;background:linear-gradient(180deg,#0b2440,#081a31);display:flex;flex-direction:column}
+.card h2{margin:0 0 4px;font-size:1.25rem}
+.price{color:var(--gold);min-height:1.5em;margin:0 0 10px;font-weight:600}
+.card ul{padding-left:18px;margin:0 0 16px;color:#d7d9ea;flex:1}
+.card li{margin:4px 0}
+.btn{display:block;text-align:center;border:1px solid var(--gold);color:var(--gold);padding:10px 12px;border-radius:10px;text-decoration:none;background:transparent;font:inherit;width:100%}
+.btn[aria-disabled="true"]{opacity:.45;cursor:not-allowed;border-color:var(--line);color:var(--muted)}
+.btn.live{background:var(--gold);color:#1a1405;cursor:pointer}
+section{margin-top:36px}
+section h3{margin:0 0 6px}
+section p,section ol,section ul{color:#d7d9ea;max-width:70ch}
+code{background:#0b2440;padding:1px 6px;border-radius:5px}
+.note{color:var(--muted);font-size:.9rem}
+table{border-collapse:collapse;margin:12px 0 8px;max-width:36rem}
+th,td{border-bottom:1px solid var(--line);padding:8px 12px 8px 0;text-align:left}
+th{color:var(--gold);font-weight:600}
+a.inline{color:var(--gold)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Drivebay editions</h1>
+  <p class="lede">Drivebay stays free for linking your own machines. Pro and Elite add time-limited remote access and more sharing, and are for personal or household use. Businesses need Enterprise.</p>
+  <div class="grid" id="grid" aria-live="polite"><p class="note">Loading editions…</p></div>
+  <p class="note" id="status"></p>
+
+  <section>
+    <h3>Devices</h3>
+    <p>Every plan counts plain devices. A PC, a Mac, a Linux machine or a phone each uses one slot, in any mix you need — three PCs, or one PC and two phones, and so on.</p>
+    <p>Pro includes up to 3 devices. Elite includes up to 15. Enterprise starts at 25, with larger tiers below.</p>
+  </section>
+
+  <section>
+    <h3>Already have a purchase code?</h3>
+    <ol>
+      <li>Open Drivebay on your computer and go to <b>Settings → Edition and license</b>. On the phone, open the Mesa panel and tap <b>Edition and license</b>.</li>
+      <li>Paste the code (it looks like <code>DBAY-XXXX-XXXX-XXXX-XXXX</code>) and press Activate.</li>
+      <li>Your code works on as many devices as your edition includes. To move a slot, press Deactivate on the old device.</li>
+    </ol>
+    <p class="note">Activation sends the code, a hashed device id and the device name to this site so devices can be counted. It never sends file names or contents. Your files are encrypted before they reach us and we cannot read them.</p>
+  </section>
+
+  <section>
+    <h3>Enterprise</h3>
+    <p>Enterprise is for businesses. It includes a self-hosted server, an offline license file for networks without internet, and a device count you choose. The first year includes all updates. After that, a yearly maintenance fee keeps updates coming. If maintenance lapses, the installed version keeps working.</p>
+    <table>
+      <thead>
+        <tr><th>Devices</th><th>First year</th><th>Yearly maintenance after that</th></tr>
+      </thead>
+      <tbody id="tiers">
+        <tr><td>Up to 25</td><td>$400</td><td>About $80</td></tr>
+        <tr><td>Up to 100</td><td>$1,200</td><td>About $240</td></tr>
+        <tr><td>Up to 250</td><td>$2,500</td><td>About $500</td></tr>
+        <tr><td>Above 250</td><td colspan="2">By quote</td></tr>
+      </tbody>
+    </table>
+    <p>Extra blocks of 25 devices are about $300. Write to <a class="inline" id="ent-mail" href="mailto:projects@mesaandmoon.com?subject=DriveBay%20Enterprise">projects@mesaandmoon.com</a> to get started.</p>
+  </section>
+
+  <section>
+    <h3>Hosted add-on</h3>
+    <p>If you want a dedicated Firebase project and DriveBay server without running it yourself, we can host that for you. It starts at $49 a month, plus your actual hosting costs passed through. <a class="inline" id="host-mail" href="mailto:projects@mesaandmoon.com?subject=DriveBay%20hosted%20add-on">Contact us</a> if you would like this.</p>
+  </section>
+</main>
+<script>
+(function () {
+  var API = "/drivebay/api/license.php?action=plans";
+  var CONTACT = "projects@mesaandmoon.com";
+  var FALLBACK_PRICES = {
+    pro: { display: "$4.99 a month or $49 a year" },
+    elite: { display: "$9.99 a month or $99 a year" },
+    enterprise: { display: "$400 first year (up to 25 devices), then about $80 a year" }
+  };
+  var grid = document.getElementById("grid");
+  var status = document.getElementById("status");
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  function priceText(ed, prices) {
+    if (ed.id === "free") return "Free";
+    var p = (prices && prices[ed.id]) || FALLBACK_PRICES[ed.id];
+    if (!p) return "";
+    if (typeof p === "string") return p;
+    if (p.display) return p.display;
+    if (p.monthly != null && p.yearly != null) return "$" + p.monthly + " a month or $" + p.yearly + " a year";
+    return "";
+  }
+  function renderTiers(prices) {
+    var body = document.getElementById("tiers");
+    var ent = prices && prices.enterprise;
+    var tiers = ent && Array.isArray(ent.tiers) ? ent.tiers : null;
+    if (!tiers || !tiers.length || !body) return;
+    body.textContent = "";
+    tiers.forEach(function (t) {
+      var tr = document.createElement("tr");
+      var a = document.createElement("td"); a.textContent = "Up to " + t.devices;
+      var b = document.createElement("td"); b.textContent = "$" + Number(t.firstYear).toLocaleString("en-US");
+      var c = document.createElement("td"); c.textContent = "About $" + Number(t.maintenanceYearly).toLocaleString("en-US");
+      tr.appendChild(a); tr.appendChild(b); tr.appendChild(c);
+      body.appendChild(tr);
+    });
+    var quote = (ent && ent.quoteAbove) || 250;
+    var tr = document.createElement("tr");
+    var q1 = document.createElement("td"); q1.textContent = "Above " + quote;
+    var q2 = document.createElement("td"); q2.colSpan = 2; q2.textContent = "By quote";
+    tr.appendChild(q1); tr.appendChild(q2);
+    body.appendChild(tr);
+  }
+  function setContact(email) {
+    if (!email) return;
+    var ent = document.getElementById("ent-mail");
+    var host = document.getElementById("host-mail");
+    var hrefEnt = "mailto:" + email + "?subject=DriveBay%20Enterprise";
+    var hrefHost = "mailto:" + email + "?subject=DriveBay%20hosted%20add-on";
+    if (ent) { ent.href = hrefEnt; ent.textContent = email; }
+    if (host) host.href = hrefHost;
+  }
+  function render(plans) {
+    grid.textContent = "";
+    var checkout = plans.checkout || {};
+    var links = checkout.links || {};
+    var prices = plans.prices || FALLBACK_PRICES;
+    var contact = plans.contact || (plans.hostedAddon && plans.hostedAddon.contact) || CONTACT;
+    setContact(contact);
+    renderTiers(prices);
+    (plans.editions || []).forEach(function (ed) {
+      var card = el("div", "card");
+      card.appendChild(el("h2", "", ed.name));
+      card.appendChild(el("div", "price", priceText(ed, prices)));
+      var ul = el("ul");
+      (ed.features || []).forEach(function (f) { ul.appendChild(el("li", "", f)); });
+      card.appendChild(ul);
+      if (ed.id === "free") {
+        var dl = el("a", "btn", "Download");
+        dl.href = "/";
+        card.appendChild(dl);
+      } else if (ed.id === "enterprise") {
+        var link = checkout.enabled && links[ed.id];
+        var b = el("a", "btn" + (link ? " live" : ""), link ? "Get Enterprise" : "Contact us");
+        b.href = link || ("mailto:" + contact + "?subject=DriveBay%20Enterprise");
+        if (link) b.rel = "noopener";
+        card.appendChild(b);
+      } else {
+        var link = checkout.enabled && links[ed.id];
+        var b = el(link ? "a" : "button", "btn" + (link ? " live" : ""), link ? "Buy " + ed.name : "Buy " + ed.name + ": coming soon");
+        if (link) { b.href = link; b.rel = "noopener"; } else { b.setAttribute("aria-disabled", "true"); b.disabled = true; }
+        card.appendChild(b);
+      }
+      grid.appendChild(card);
+    });
+    if (!checkout.enabled) status.textContent = "Purchases are not open yet. You can still write to us about Enterprise or the hosted add-on.";
+  }
+  fetch(API, { headers: { Accept: "application/json" } })
+    .then(function (r) { return r.json(); })
+    .then(render)
+    .catch(function () { grid.textContent = ""; grid.appendChild(el("p", "note", "Could not load the editions right now. Please try again later.")); });
+})();
+</script>
+</body>
+</html>

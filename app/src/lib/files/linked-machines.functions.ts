@@ -16,6 +16,19 @@ async function adminHome() {
   return homeDir();
 }
 
+/** What the edition allows, for the My machines and sharing sections. */
+async function editionSummary() {
+  const entitlements = await (await import("@/lib/license/license.server")).currentEntitlements();
+  return {
+    edition: entitlements.edition,
+    remoteAccess: entitlements.can("remote_access"),
+    remote24h: entitlements.can("remote_24h"),
+    sharedFolderLimit: entitlements.sharedFolderLimit(),
+    remoteAccessMessage: entitlements.upgradeMessage("remote_access"),
+    remote24hMessage: entitlements.upgradeMessage("remote_24h"),
+  };
+}
+
 export const getLinkedStatus = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async () => {
@@ -85,6 +98,7 @@ export const getLinkedStatus = createServerFn({ method: "GET" })
         needsAdmin: explorerStatus.needsAdmin === true,
       },
       people,
+      edition: await editionSummary(),
     };
   });
 
@@ -113,6 +127,15 @@ export const saveMesaSession = createServerFn({ method: "POST" })
     });
     const settings = await import("./settings.server");
     const pushed = await cloud.pushThisMachine(home, settings.readPortSettings().port);
+    // The account's license follows the person. Best effort: a missing license or no network changes nothing.
+    try {
+      const license = await import("@/lib/license/license.server");
+      const lic = await import("@/lib/license/license-store.mjs");
+      const { home: licenseHome, ctx } = await license.licenseContext({ withAccount: true });
+      if (ctx.token) await lic.restoreAccountLicense(licenseHome, ctx);
+    } catch {
+      /* ignore */
+    }
     return { ok: true as const, message: pushed.ok ? "Signed in." : pushed.error || "Signed in." };
   });
 
@@ -148,6 +171,13 @@ export const saveLinkedShares = createServerFn({ method: "POST" })
     const machines = await import("./linked-machines.mjs");
     if (data.directInternet && !String(data.publicHost || "").trim()) {
       return { ok: false as const, message: machines.DIRECT_INTERNET_WARNING };
+    }
+    const entitlements = await (await import("@/lib/license/license.server")).currentEntitlements();
+    const limit = entitlements.sharedFolderLimit();
+    const already = store.loadShares(home).folders?.length || 0;
+    // Folders you already share keep working. Only adding past the limit is refused.
+    if (limit >= 0 && data.folders.length > Math.max(limit, already)) {
+      return { ok: false as const, message: entitlements.upgradeMessage("shared_folders"), upgrade: true, feature: "shared_folders" };
     }
     const fs = await import("node:fs");
     const folders = [];
@@ -735,6 +765,13 @@ export const setMachineRemoteAccess = createServerFn({ method: "POST" })
     if (!store.loadAccount(home)?.uid) return { ok: false as const, message: "Sign in to Mesa and Moon first." };
     const settings = await import("./settings.server");
     const identity = store.loadIdentity(home);
+    if (data.enabled) {
+      const entitlements = await (await import("@/lib/license/license.server")).currentEntitlements();
+      if (data.machineId === identity?.machineId || data.machineId === "self") {
+        if (!entitlements.can("remote_access")) return { ok: false as const, upgrade: true, feature: "remote_access", message: entitlements.upgradeMessage("remote_access") };
+        if (!entitlements.remoteMinutesAllowed(data.minutes || 15)) return { ok: false as const, upgrade: true, feature: "remote_24h", message: entitlements.upgradeMessage("remote_24h") };
+      }
+    }
     if (data.machineId === identity?.machineId || data.machineId === "self") {
       const next = settings.writeRemoteAccess({
         enabled: data.enabled,
@@ -745,6 +782,13 @@ export const setMachineRemoteAccess = createServerFn({ method: "POST" })
         byMachineId: identity?.machineId || "",
       });
       return { ok: true as const, ...next, message: next.enabled ? "Remote access is on." : "Remote access is off." };
+    }
+    if (data.enabled) {
+      // Turning remote access on for another computer is a Pro or Elite feature on the device you are holding too.
+      // The other computer checks its own edition as well, so either side can show the upgrade prompt.
+      const mine = await (await import("@/lib/license/license.server")).currentEntitlements();
+      if (!mine.can("remote_access")) return { ok: false as const, upgrade: true, feature: "remote_access", message: mine.upgradeMessage("remote_access") };
+      if (!mine.remoteMinutesAllowed(data.minutes || 15)) return { ok: false as const, upgrade: true, feature: "remote_24h", message: mine.upgradeMessage("remote_24h") };
     }
     const cloud = await import("./linked-cloud.mjs");
     const machines = await import("./linked-machines.mjs");
@@ -771,7 +815,14 @@ export const setMachineRemoteAccess = createServerFn({ method: "POST" })
       }),
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false as const, message: body.error || "That machine did not accept the change." };
+    if (!res.ok) {
+      return {
+        ok: false as const,
+        message: body.error || "That machine did not accept the change.",
+        upgrade: body.upgrade === true,
+        feature: typeof body.feature === "string" ? body.feature : undefined,
+      };
+    }
     return { ok: true as const, ...body, message: body.enabled ? "Remote access is on." : "Remote access is off." };
   });
 

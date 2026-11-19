@@ -8,6 +8,12 @@ import { pipeline } from "node:stream/promises";
 import { handleLinkedHttp } from "../../src/lib/files/linked-http.mjs";
 import { machineHome } from "../../src/lib/files/linked-store.mjs";
 import { readReachMode, resolveDataDir, resolvePublicAccessFile } from "../../src/lib/files/settings.server";
+import { readEntitlements } from "../../src/lib/license/license-store.mjs";
+import { buildTimestamp } from "../../src/lib/license/build-info.mjs";
+
+function currentEntitlementsSync() {
+  return readEntitlements(machineHome() || resolveDataDir(), { buildTs: buildTimestamp() });
+}
 
 /**
  * Drives a trusted own machine may browse: the same enabled drives the local file browser
@@ -76,6 +82,7 @@ export default async function linkedDavMiddleware(event: LinkedEvent, next: () =
     reachMode: readReachMode(),
     fullAccess: loadFullAccess,
     serverMode: true,
+    entitlements: () => currentEntitlementsSync(),
   });
   if (!result) return next();
   if (typeof result.perform === "function") {
