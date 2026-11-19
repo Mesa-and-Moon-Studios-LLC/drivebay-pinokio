@@ -645,7 +645,7 @@ Section "Install"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ${If} $Update == "1"
-    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -Command "$$root=Join-Path $$env:LOCALAPPDATA Drivebay; $$cfg=Join-Path $$root config.json; if (Test-Path -LiteralPath $$cfg) { $$j=Get-Content -LiteralPath $$cfg -Raw | ConvertFrom-Json; $$j.version=[string]${VERSION}; $$utf8=New-Object System.Text.UTF8Encoding $$false; [System.IO.File]::WriteAllText($$cfg, ($$j | ConvertTo-Json -Compress), $$utf8) }"'
+    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows\set-config-version.ps1" -Version "${VERSION}"'
     Pop $0
     nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows\migrate-listen-port.ps1"'
     Pop $0

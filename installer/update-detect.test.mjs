@@ -91,3 +91,22 @@ test("detect-update.ps1 still sees an existing account when config.json is missi
 function pick({ code, port }) {
   return { code, port };
 }
+
+test("the update records its version through a script, not an unquoted number on a command line", () => {
+  assert.doesNotMatch(nsi, /\[string\]\$\{VERSION\}/);
+  assert.match(nsi, /set-config-version\.ps1" -Version "\$\{VERSION\}"/);
+  assert.ok(fs.existsSync(path.join(here, "windows", "set-config-version.ps1")));
+});
+
+test("set-config-version.ps1 changes only the version", { skip: !havePwsh && "pwsh is not installed" }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dbay-ver-"));
+  fs.writeFileSync(path.join(root, "config.json"), '{"port":8766,"version":"","mode":"both","note":"keep-me"}');
+  const run = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", path.join(here, "windows", "set-config-version.ps1"), "-Version", "3.39.0", "-Root", root], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8")), { port: 8766, version: "3.39.0", mode: "both", note: "keep-me" });
+  fs.writeFileSync(path.join(root, "config.json"), '{"port":8766,"mode":"tailscale"}');
+  spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", path.join(here, "windows", "set-config-version.ps1"), "-Version", "3.39.0", "-Root", root]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8")).version, "3.39.0");
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "dbay-ver-"));
+  assert.equal(spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", path.join(here, "windows", "set-config-version.ps1"), "-Version", "3.39.0", "-Root", empty]).status, 0, "no config is not an error");
+});
