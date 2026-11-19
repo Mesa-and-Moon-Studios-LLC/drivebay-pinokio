@@ -296,9 +296,22 @@ fi
 service_started=0
 if [[ "${DRIVEBAY_SKIP_SERVICE:-}" != "1" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    launchctl print "gui/$(id -u)/com.mesaandmoon.drivebay" >/dev/null 2>&1 && service_started=1
+    label="gui/$(id -u)/com.mesaandmoon.drivebay"
+    if launchctl print "$label" >/dev/null 2>&1; then
+      # A loaded login item is not the same as a running one. KeepAlive is off,
+      # so after "drivebay --stop" launchd leaves it stopped. Start it again.
+      if launchctl print "$label" 2>/dev/null | grep -Eq '^[[:space:]]*state = running'; then
+        service_started=1
+      elif launchctl kickstart "$label" >/dev/null 2>&1; then
+        service_started=1
+      fi
+    fi
   elif command -v systemctl >/dev/null 2>&1; then
-    systemctl --user is-active --quiet drivebay.service 2>/dev/null && service_started=1
+    if systemctl --user is-active --quiet drivebay.service 2>/dev/null; then
+      service_started=1
+    elif systemctl --user cat drivebay.service >/dev/null 2>&1 && systemctl --user start drivebay.service >/dev/null 2>&1; then
+      service_started=1
+    fi
   fi
 fi
 # The login item already starts Drivebay. Otherwise start it in the background so setup returns.

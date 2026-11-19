@@ -12,6 +12,7 @@ All user-facing Drivebay versions. Newest first.
 - Server (not deployed by the app): new `license_accounts` table and `link`, `account`, `unlink` actions on `license.php` (Firebase bearer token required), link/unlink in `license-admin.php` and `license-admin.mjs`. See server/cloud-api/DEPLOY.md section 8.
 - Desktop 3.39.0, Android 3.39.0 (versionCode 33900). The Windows installer, Linux archive and install script now report 3.39.0 (VERSION.txt, version manifest, install.ps1).
 - Windows installer fix: an update (silent or not) is now recognised as an update. Before, the check was cut off by NSIS's 1024-character command limit, so an update acted like a fresh install, showed "Username is required" and did not restart Drivebay. The check is now a script (`windows/detect-update.ps1`). A fresh install still requires a username and password. The free-port search and the router-address lookup are scripts too (`suggest-port.ps1`, `router-addresses.ps1`); both were over the same limit. A CI test (`installer/nsis-limits.test.mjs`) now fails if any NSIS string goes over 1024 characters.
+- macOS and Linux installer fix: `install.sh` stops a running copy before it replaces files. On a Mac the login item stays loaded but stopped (KeepAlive is off), and the script treated "loaded" as "running", so an update left Drivebay down until the next login. It now starts the loaded login item again (launchctl kickstart), and on Linux starts a stopped systemd user unit. Covered by tests with fake launchctl and systemctl.
 
 ## 3.38.18 (not released)
 
