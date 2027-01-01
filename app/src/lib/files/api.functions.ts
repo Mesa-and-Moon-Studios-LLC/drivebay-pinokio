@@ -231,11 +231,16 @@ export const getBrowserActions = createServerFn({ method: "GET" })
     const lock = await import("./server-lock.server");
     const remote = await import("./remote-actions.server");
     const { browserActionsFor } = await import("./remote-actions.mjs");
-    return browserActionsFor(
-      lock.readServerLock(),
-      remote.readRemoteActions(),
-      host.isPcAdminRequest(),
-    );
+    const settings = await import("./settings.server");
+    const { readRemoteDesktopFlagFile, remoteDesktopFlagPath } = await import("../remote-desktop/flag.mjs");
+    return {
+      ...browserActionsFor(
+        lock.readServerLock(),
+        remote.readRemoteActions(),
+        host.isPcAdminRequest(),
+      ),
+      remoteDesktop: readRemoteDesktopFlagFile(remoteDesktopFlagPath(settings.resolveDataDir())).enabled,
+    };
   });
 
 export const saveRemoteActions = createServerFn({ method: "POST" })

@@ -8,6 +8,26 @@ import { nitro } from "nitro/vite";
 import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 
 /**
+ * Remote desktop WebSocket tunnel. The RFB server stays off until the feature
+ * is enabled and a signed-in client opens a session.
+ */
+function remoteDesktopPlugin(): Plugin {
+  return {
+    name: "drivebay:remote-desktop",
+    configureServer(server) {
+      void server.ssrLoadModule("/src/lib/remote-desktop/attach.server.ts").then((mod) => {
+        const remote = mod as {
+          installRemoteDesktopUpgradeHook: () => void;
+          attachRemoteDesktopServer: (server: import("node:http").Server | null | undefined) => void;
+        };
+        remote.installRemoteDesktopUpgradeHook();
+        remote.attachRemoteDesktopServer(server.httpServer);
+      });
+    },
+  };
+}
+
+/**
  * Finish PGLite bootstrap during dev-server setup (before traffic). Vite awaits
  * async `configureServer` hooks. Production: `src/lib/db` kicks `ensureDbReady`
  * on import.
@@ -150,6 +170,7 @@ export default defineConfig(({ command }) => ({
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
     tailwindcss(),
+    remoteDesktopPlugin(),
     tanstackStart(),
     ...(command === "build"
       ? [

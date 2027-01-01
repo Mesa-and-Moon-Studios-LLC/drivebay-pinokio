@@ -18,6 +18,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Monitor,
   Pencil,
   RefreshCw,
   Search,
@@ -190,6 +191,7 @@ export function FileBrowserApp() {
     allowUpload: boolean;
     maxUploadMb: number;
   } | null>(null);
+  const [remoteDesktop, setRemoteDesktop] = useState(false);
 
   const selectedEntry = listing?.entries.find((e) => e.path === selected) ?? null;
   const crumbs = useMemo(() => (listing ? splitPath(listing.path) : []), [listing]);
@@ -279,6 +281,7 @@ export function FileBrowserApp() {
           allowUpload: s.allowUpload !== false,
           maxUploadMb: typeof s.maxUploadMb === "number" ? s.maxUploadMb : 512,
         });
+        setRemoteDesktop(s.remoteDesktop === true);
       })
       .catch(() => {
         if (alive) {
@@ -290,6 +293,7 @@ export function FileBrowserApp() {
             allowUpload: true,
             maxUploadMb: 512,
           });
+          setRemoteDesktop(false);
         }
       });
     return () => {
@@ -811,6 +815,12 @@ export function FileBrowserApp() {
               <Settings className="size-3.5" />
             </Button>
           ) : null}
+          {remoteDesktop ? (
+            <Button variant="ghost" size="sm" onClick={() => void navigate({ to: "/remote" })}>
+              <Monitor className="size-3.5" />
+              Desktop
+            </Button>
+          ) : null}
           <Button variant="ghost" size="sm" onClick={() => void signOut("/login")}>
             <LogOut className="size-3.5" />
             Lock
@@ -1043,6 +1053,19 @@ export function FileBrowserApp() {
               <Button variant="outline" className="w-full" onClick={openSurfaceSettings}>
                 <Settings className="size-3.5" />
                 {showAppSettings ? "App settings" : "Settings"}
+              </Button>
+            ) : null}
+            {remoteDesktop ? (
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => {
+                  setMobileNav(false);
+                  void navigate({ to: "/remote" });
+                }}
+              >
+                <Monitor className="size-3.5" />
+                Desktop
               </Button>
             ) : null}
             <Button variant="outline" className="w-full" onClick={() => void signOut("/login")}>
