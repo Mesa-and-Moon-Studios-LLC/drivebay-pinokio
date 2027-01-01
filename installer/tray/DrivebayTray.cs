@@ -46,7 +46,9 @@ internal static class Program
     static ToolStripMenuItem restartItem;
     static ToolStripMenuItem startupItem;
     static ToolStripMenuItem phoneItem;
+    static ToolStripMenuItem remoteKillItem;
     static ToolStripMenuItem updateAvailableItem;
+    static bool remoteSessionShown;
     static bool updateBalloonShown;
     static int applyRunning;
     static PhoneForm phoneForm;
@@ -170,7 +172,7 @@ internal static class Program
 
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         timer.Interval = 2000;
-        timer.Tick += delegate { Tick(); PhoneMount.Tick(); };
+        timer.Tick += delegate { Tick(); PhoneMount.Tick(); RefreshRemoteDesktop(); };
         timer.Start();
 
         openWhenReady = !background;
@@ -248,6 +250,9 @@ internal static class Program
         restartItem.Click += delegate { RestartServer(); };
         phoneItem = new ToolStripMenuItem("Connect my phone...");
         phoneItem.Click += delegate { OpenPhoneForm(); };
+        remoteKillItem = new ToolStripMenuItem("End remote session");
+        remoteKillItem.Visible = false;
+        remoteKillItem.Click += delegate { KillRemoteDesktop(); };
         ToolStripMenuItem logsItem = new ToolStripMenuItem("Open logs folder");
         logsItem.Click += delegate { OpenLogs(); };
         startupItem = new ToolStripMenuItem("Start with Windows");
@@ -270,6 +275,7 @@ internal static class Program
         menu.Items.Add(restartItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(phoneItem);
+        menu.Items.Add(remoteKillItem);
         menu.Items.Add(new ToolStripSeparator());
         updateAvailableItem = new ToolStripMenuItem("Update available");
         updateAvailableItem.Visible = false;
@@ -288,6 +294,7 @@ internal static class Program
             startupItem.Checked = ReadStartWithWindows();
             RefreshMenu();
             RefreshPhoneItem();
+            RefreshRemoteDesktop();
             RefreshUpdateItem();
         };
         RefreshMenu();
@@ -1127,6 +1134,82 @@ internal static class Program
         {
             return false;
         }
+    }
+
+    static string RemoteStatusPath()
+    {
+        return Path.Combine(Path.Combine(HomeDir(), "data"), "remote-desktop-status.json");
+    }
+
+    static string RemoteKillPath()
+    {
+        return Path.Combine(Path.Combine(HomeDir(), "data"), "remote-desktop-kill");
+    }
+
+    static bool RemoteSessionActive()
+    {
+        try
+        {
+            string path = RemoteStatusPath();
+            if (!File.Exists(path)) return false;
+            string text = File.ReadAllText(path);
+            return text.IndexOf("\"active\": true") >= 0 || text.IndexOf("\"active\":true") >= 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static void RefreshRemoteDesktop()
+    {
+        bool active = RemoteSessionActive();
+        if (remoteKillItem != null) remoteKillItem.Visible = active;
+        if (active)
+        {
+            notifyIcon.Text = Tip("Drivebay - remote session active");
+            if (!remoteSessionShown)
+            {
+                remoteSessionShown = true;
+                notifyIcon.BalloonTipTitle = "Drivebay";
+                notifyIcon.BalloonTipText = "Remote session active. Use End remote session to stop it.";
+                notifyIcon.ShowBalloonTip(6000);
+            }
+        }
+        else
+        {
+            remoteSessionShown = false;
+        }
+    }
+
+    static void KillRemoteDesktop()
+    {
+        try
+        {
+            string dir = Path.Combine(HomeDir(), "data");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(RemoteKillPath(), DateTime.UtcNow.Ticks.ToString());
+        }
+        catch
+        {
+        }
+        try
+        {
+            int port = ReadPort();
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/remote-desktop/kill");
+            request.Method = "POST";
+            request.Timeout = 2000;
+            request.Proxy = null;
+            request.ContentType = "application/json";
+            byte[] body = Encoding.UTF8.GetBytes("{}");
+            request.ContentLength = body.Length;
+            using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse()) { }
+        }
+        catch
+        {
+        }
+        RefreshRemoteDesktop();
     }
 
     static void ShowRunningBalloon(int port)
