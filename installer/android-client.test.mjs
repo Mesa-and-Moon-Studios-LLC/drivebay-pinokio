@@ -53,6 +53,14 @@ test("android download, tailscale, back, and port behavior is present", () => {
   assert.match(main, /DrivebayNative/);
   assert.match(main, /openAppSettings/);
   assert.match(main, /isAdminSettingsUrl/);
+  assert.match(main, /openRemoteDesktop/);
+  assert.match(main, /refreshRemoteDesktopButton/);
+  const remote = read("app/src/main/java/com/lordstryfe/drivebay/remote/RemoteDesktopActivity.kt");
+  assert.match(remote, /Remote session active|remote_active/);
+  assert.match(remote, /End session|remote_end|endSession/);
+  const gradle = read("app/build.gradle.kts");
+  assert.match(gradle, /versionCode = 33701/);
+  assert.match(gradle, /versionName = "3.37.1"/);
   assert.match(address, /fun isAdminSettingsPath/);
 
   const saver = read("app/src/main/java/com/lordstryfe/drivebay/MediaStoreSaver.kt");

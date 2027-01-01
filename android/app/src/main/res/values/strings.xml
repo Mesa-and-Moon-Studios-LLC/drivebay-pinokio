@@ -126,4 +126,14 @@
     <string name="mesa_code_hint">6-digit code from that machine</string>
     <string name="folder_read_only">Read-only</string>
     <string name="folder_read_write">Read-write</string>
+    <string name="remote_desktop">Desktop</string>
+    <string name="remote_connecting">Connecting…</string>
+    <string name="remote_active">Remote session active</string>
+    <string name="remote_ended">Remote session ended</string>
+    <string name="remote_end">End session</string>
+    <string name="remote_keyboard">Keyboard</string>
+    <string name="remote_keyboard_hint">Type to the PC</string>
+    <string name="remote_hint">Tap to click. Hold for right-click. Two fingers scroll. Pinch to zoom.</string>
+    <string name="remote_off">Remote desktop is off. Turn it on in Settings on the PC.</string>
+    <string name="remote_need_signin">Sign in to Drivebay first.</string>
 </resources>

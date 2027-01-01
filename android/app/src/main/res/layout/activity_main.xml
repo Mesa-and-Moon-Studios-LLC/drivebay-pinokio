@@ -372,6 +372,16 @@
         </ScrollView>
 
         <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/desktopFab"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_margin="16dp"
+            android:contentDescription="@string/remote_desktop"
+            android:src="@android:drawable/ic_menu_view"
+            android:visibility="gone" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
             android:id="@+id/settingsFab"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
