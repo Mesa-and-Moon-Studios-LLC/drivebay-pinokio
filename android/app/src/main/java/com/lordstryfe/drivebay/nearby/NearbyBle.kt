@@ -1,0 +1,321 @@
+package com.lordstryfe.drivebay.nearby
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelUuid
+import androidx.core.content.ContextCompat
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+
+/**
+ * Bluetooth LE transport for nearby Drivebay devices. Every phone both advertises and serves the
+ * Drivebay GATT service and scans for it, so two phones find each other with no Wi-Fi or internet.
+ * The central writes frames to RX; the peripheral sends frames back as TX notifications.
+ */
+@SuppressLint("MissingPermission")
+object NearbyBle {
+    private var app: Context? = null
+    private var server: BluetoothGattServer? = null
+    private var advertising = false
+    private var scanning = false
+    private val centrals = ConcurrentHashMap<String, BluetoothGatt>()
+    private val serverPeers = ConcurrentHashMap<String, BluetoothDevice>()
+    private val mtu = ConcurrentHashMap<String, Int>()
+    private val subscribed = ConcurrentHashMap.newKeySet<String>()
+    private val queues = ConcurrentHashMap<String, LinkedBlockingQueue<ByteArray>>()
+    private val seen = ConcurrentHashMap.newKeySet<String>()
+    /** One outstanding write/notification per link; released by the completion callback. */
+    private val credits = ConcurrentHashMap<String, Semaphore>()
+    private fun credit(key: String) = credits.getOrPut(key) { Semaphore(1) }
+    private fun acquire(key: String): Boolean = runCatching { credit(key).tryAcquire(3, TimeUnit.SECONDS) }.getOrDefault(false)
+    private fun release(key: String) { credit(key).let { if (it.availablePermits() == 0) it.release() } }
+    @Volatile var status: String = ""
+    @Volatile var onStatus: ((String) -> Unit)? = null
+
+    private fun note(s: String) { status = s; onStatus?.invoke(s) }
+
+    fun requiredPermissions(): List<String> {
+        val out = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31) {
+            out += Manifest.permission.BLUETOOTH_SCAN
+            out += Manifest.permission.BLUETOOTH_ADVERTISE
+            out += Manifest.permission.BLUETOOTH_CONNECT
+        } else {
+            out += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= 33) out += Manifest.permission.NEARBY_WIFI_DEVICES
+        if (Build.VERSION.SDK_INT >= 33) out += Manifest.permission.POST_NOTIFICATIONS
+        return out
+    }
+
+    fun missingPermissions(c: Context) = requiredPermissions().filter {
+        ContextCompat.checkSelfPermission(c, it) != PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun manager() = app?.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+
+    fun start(context: Context): Boolean {
+        app = context.applicationContext
+        NearbyEngine.attach(context)
+        val c = app!!
+        if (missingPermissions(c).isNotEmpty()) { note("Nearby needs Bluetooth permission."); return false }
+        val adapter = manager()?.adapter ?: run { note("This phone has no Bluetooth."); return false }
+        if (!adapter.isEnabled) { note("Turn on Bluetooth to find nearby devices."); return false }
+        openServer()
+        advertise()
+        scan()
+        note("Looking for nearby Drivebay devices\u2026")
+        return true
+    }
+
+    fun stop() {
+        val adapter = manager()?.adapter
+        runCatching { if (scanning) adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
+        runCatching { if (advertising) adapter?.bluetoothLeAdvertiser?.stopAdvertising(advCallback) }
+        scanning = false; advertising = false
+        centrals.values.forEach { runCatching { it.disconnect(); it.close() } }
+        centrals.clear()
+        runCatching { server?.close() }
+        server = null
+        serverPeers.clear(); subscribed.clear(); seen.clear(); queues.clear()
+    }
+
+    private fun openServer() {
+        if (server != null) return
+        val s = manager()?.openGattServer(app, serverCallback) ?: return
+        val service = BluetoothGattService(NearbyIds.SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        service.addCharacteristic(BluetoothGattCharacteristic(NearbyIds.RX,
+            BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE))
+        val tx = BluetoothGattCharacteristic(NearbyIds.TX,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY, BluetoothGattCharacteristic.PERMISSION_READ)
+        tx.addDescriptor(BluetoothGattDescriptor(NearbyIds.CCCD,
+            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
+        service.addCharacteristic(tx)
+        s.addService(service)
+        server = s
+    }
+
+    private fun advertise() {
+        val adv = manager()?.adapter?.bluetoothLeAdvertiser ?: return
+        if (advertising) return
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setConnectable(true).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).build()
+        val data = AdvertiseData.Builder().setIncludeDeviceName(false).addServiceUuid(ParcelUuid(NearbyIds.SERVICE)).build()
+        adv.startAdvertising(settings, data, advCallback)
+        advertising = true
+    }
+
+    private fun scan() {
+        val scanner = manager()?.adapter?.bluetoothLeScanner ?: return
+        if (scanning) return
+        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(NearbyIds.SERVICE)).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        scanner.startScan(listOf(filter), settings, scanCallback)
+        scanning = true
+    }
+
+    private val advCallback = object : AdvertiseCallback() {
+        override fun onStartFailure(errorCode: Int) { advertising = false; note("Could not advertise over Bluetooth (code $errorCode).") }
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val d = result.device ?: return
+            val addr = d.address ?: return
+            // Only one side connects: the phone already linked to us as a central is not dialed again,
+            // and each address is dialed once per scan.
+            if (serverPeers.containsKey(addr) || centrals.containsKey(addr)) return
+            if (!seen.add(addr)) return
+            runCatching { d.connectGatt(app, false, centralCallback, BluetoothDevice.TRANSPORT_LE) }
+        }
+        override fun onScanFailed(errorCode: Int) { scanning = false; note("Bluetooth scan failed (code $errorCode).") }
+    }
+
+    private fun centralKey(d: BluetoothDevice) = "c:" + d.address
+    private fun serverKey(d: BluetoothDevice) = "p:" + d.address
+
+    private fun frameSize(key: String) = ((mtu[key] ?: 23) - 3).coerceAtLeast(20)
+
+    private fun queueFor(key: String) = queues.getOrPut(key) { LinkedBlockingQueue() }
+
+    private fun startWriter(key: String, write: (ByteArray) -> Boolean) {
+        Thread({
+            val q = queueFor(key)
+            while (queues[key] === q) {
+                val frame = q.poll(1, TimeUnit.SECONDS) ?: continue
+                var tries = 0
+                while (tries < 100) {
+                    if (!acquire(key)) { tries++; continue }
+                    if (write(frame)) break
+                    release(key)
+                    tries++
+                    Thread.sleep(20)
+                }
+            }
+        }, "drivebay-nearby-ble-write").apply { isDaemon = true }.start()
+    }
+
+    private fun centralLink(g: BluetoothGatt) = object : NearbyEngine.Link {
+        override val key = centralKey(g.device)
+        override val maxFrame get() = frameSize(key)
+        override fun send(kind: Int, bytes: ByteArray) { queueFor(key).offer(bytes) }
+        override fun close() { runCatching { g.disconnect() } }
+    }
+
+    private fun serverLink(d: BluetoothDevice) = object : NearbyEngine.Link {
+        override val key = serverKey(d)
+        override val maxFrame get() = frameSize(key)
+        override fun send(kind: Int, bytes: ByteArray) { queueFor(key).offer(bytes) }
+        override fun close() { runCatching { server?.cancelConnection(d) } }
+    }
+
+    private val centralCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            val key = centralKey(g.device)
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                centrals[key.removePrefix("c:")] = g
+                if (!g.requestMtu(517)) g.discoverServices()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                centrals.remove(g.device.address)
+                queues.remove(key)
+                credits.remove(key)
+                seen.remove(g.device.address)
+                NearbyEngine.onLinkClosed(key)
+                runCatching { g.close() }
+            }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, m: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) mtu[centralKey(g.device)] = m
+            g.discoverServices()
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            val tx = g.getService(NearbyIds.SERVICE)?.getCharacteristic(NearbyIds.TX) ?: run { g.disconnect(); return }
+            g.setCharacteristicNotification(tx, true)
+            val cccd = tx.getDescriptor(NearbyIds.CCCD) ?: run { g.disconnect(); return }
+            val key = centralKey(g.device)
+            startWriter(key) { frame -> writeCentral(g, frame) }
+            if (Build.VERSION.SDK_INT >= 33) {
+                g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION")
+                g.writeDescriptor(cccd)
+            }
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+            release(centralKey(g.device))
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (descriptor.uuid == NearbyIds.CCCD) NearbyEngine.onLinkOpen(centralLink(g))
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
+            if (ch.uuid == NearbyIds.TX) NearbyEngine.onLinkBytes(centralKey(g.device), value)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < 33) {
+                @Suppress("DEPRECATION")
+                val v = ch.value ?: return
+                if (ch.uuid == NearbyIds.TX) NearbyEngine.onLinkBytes(centralKey(g.device), v)
+            }
+        }
+    }
+
+    private fun writeCentral(g: BluetoothGatt, frame: ByteArray): Boolean {
+        val rx = g.getService(NearbyIds.SERVICE)?.getCharacteristic(NearbyIds.RX) ?: return false
+        return if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(rx, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            rx.value = frame
+            rx.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            @Suppress("DEPRECATION")
+            g.writeCharacteristic(rx)
+        }
+    }
+
+    private val serverCallback = object : BluetoothGattServerCallback() {
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            release(serverKey(device))
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            val key = serverKey(device)
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                serverPeers[device.address] = device
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                serverPeers.remove(device.address)
+                subscribed.remove(device.address)
+                queues.remove(key)
+                credits.remove(key)
+                NearbyEngine.onLinkClosed(key)
+            }
+        }
+
+        override fun onMtuChanged(device: BluetoothDevice, m: Int) { mtu[serverKey(device)] = m }
+
+        override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
+                                              preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
+            if (descriptor.uuid == NearbyIds.CCCD) {
+                if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                if (subscribed.add(device.address)) {
+                    startWriter(serverKey(device)) { frame -> notifyServer(device, frame) }
+                    NearbyEngine.onLinkOpen(serverLink(device))
+                }
+            } else if (responseNeeded) {
+                server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int, ch: BluetoothGattCharacteristic,
+                                                  preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
+            if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            if (ch.uuid == NearbyIds.RX && value != null) NearbyEngine.onLinkBytes(serverKey(device), value)
+        }
+    }
+
+    private fun notifyServer(d: BluetoothDevice, frame: ByteArray): Boolean {
+        val s = server ?: return false
+        val tx = s.getService(NearbyIds.SERVICE)?.getCharacteristic(NearbyIds.TX) ?: return false
+        return if (Build.VERSION.SDK_INT >= 33) {
+            s.notifyCharacteristicChanged(d, tx, false, frame) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            tx.value = frame
+            @Suppress("DEPRECATION")
+            s.notifyCharacteristicChanged(d, tx, false)
+        }
+    }
+}

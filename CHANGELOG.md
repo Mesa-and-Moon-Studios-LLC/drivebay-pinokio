@@ -2,6 +2,14 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.40.0 (not released)
+
+- Nearby (AirDrop-style). A new Nearby button in Settings finds Drivebay phones next to you over Bluetooth LE, with no Wi-Fi or internet. Both phones advertise and scan the Drivebay service. They exchange a hello (machine id, name, device key, a fresh X25519 key), derive one session key, and seal every later message with AES-256-GCM.
+- Nearby Join sends the same join request as before: the join-password proof and the device-key signature, plus a device-key signature bound to this Bluetooth link. On an Android host the request is stored by the existing phone join code, so the usual "<device> is trying to join your network." notification with Deny, Approve, Review appears. The joiner polls over Bluetooth and gets the token sealed with the session key, plus the host's signature.
+- Nearby Send file: Android to Android uses Google Nearby Connections after the Bluetooth handshake. To an Android phone on the same Wi-Fi or hotspot it uses the existing LAN WebDAV upload when this device has that phone's token. Otherwise it falls back to encrypted Bluetooth chunks, with a warning above 4 MB and a 25 MB limit. The receiving Android phone gets a notification "<device> wants to send <file>" with Decline and Accept. Received files go to Downloads/Drivebay.
+- Permissions: BLUETOOTH_SCAN/ADVERTISE/CONNECT (Android 12+), NEARBY_WIFI_DEVICES (13+), location on Android 11 and older. The mesa-firebase.json assets file is included.
+- iOS viewer app: a Nearby screen with the same Bluetooth handshake and join, approval in the app, MultipeerConnectivity for iPhone to iPhone, LAN WebDAV to an Android phone, and Bluetooth fallback. Received files go to Files, On My iPhone, Drivebay, Nearby.
+
 ## 3.39.3 (not released)
 
 - Phone hosts now keep join requests. When one phone asks to join another phone, the request is saved on the host phone (10 minutes, like a computer) and listed under My devices, Join requests, with Approve and Deny. Approving issues the full-access token that the joining phone collects by polling. While a saved request waits, polling says "not approved yet" instead of "That approval request is gone." A newer request from the same device replaces its earlier waiting one. Requests survive the phone share restarting.

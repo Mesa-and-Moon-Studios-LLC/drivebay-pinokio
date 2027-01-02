@@ -230,6 +230,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.pairedPcsSettingsBtn).setOnClickListener { showPairedPcs() }
         phoneShareBox = findViewById(R.id.phoneShareBox)
         MesaPanel.bind(this)
+        findViewById<MaterialButton>(R.id.nearbyBtn)?.setOnClickListener {
+            startActivity(Intent(this, com.lordstryfe.drivebay.nearby.NearbyActivity::class.java))
+        }
         MesaPanel.consume(this, intent)
         reviewJoinRequests(intent)
         renderPhoneShare()
