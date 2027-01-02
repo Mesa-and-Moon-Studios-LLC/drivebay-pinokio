@@ -2,6 +2,12 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.39.4 (not released)
+
+- Optional remote desktop, off by default. Turn it on in Settings on this PC. Viewers use the existing Drivebay sign-in and a 60-second one-time token. The browser viewer is at /remote. The Android app shows Desktop only while the PC has remote desktop on.
+- On Windows, when Drivebay runs as the LocalSystem service, screen capture and input go through the tray app in the signed-in session. The tray helper listens on 127.0.0.1 only and requires a local secret. A failed Windows capture is not replaced with the placeholder frame.
+- Desktop 3.39.4. Android 3.39.4 (versionCode 34009), so it can install over later local Android builds.
+
 ## 3.39.2 (not released)
 
 - Invited people can now be given access on more than one of your machines. Default: a person's device is trusted only on the machine that approved it. In Settings, My devices, People, each person has "Machines this person can use": the approving machine shows as locked, and you can tick other machines to trust that person there too, with the same folders (Shared read-only, their own folder, anything you granted), and untick to take it away. Android has the same under People, "Machines this person can use".

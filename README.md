@@ -138,6 +138,10 @@ Settings can sign this machine into a Mesa and Moon account (Google or Apple). T
 
 The Android app can share folders you pick as a WebDAV drive on Tailscale or the local network. It is off until you turn it on. On Windows, the tray menu has **Connect my phone…**. Settings on this PC has the same form. See [docs/phone-as-drive.md](docs/phone-as-drive.md) for Windows, macOS, and Linux.
 
+## Remote desktop (optional)
+
+Settings on this PC can turn on remote desktop. It stays off until you do. A signed-in Drivebay client can then view and control this desktop in a browser view. The VNC hop stays on localhost and rides the existing Drivebay session over Tailscale or your own network. See [docs/remote-desktop.md](docs/remote-desktop.md).
+
 ## After it is running
 
 - Browse folders, preview images and text, upload, new folder, rename, delete.
