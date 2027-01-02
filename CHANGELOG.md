@@ -2,6 +2,12 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.40.9 (not released)
+
+- Optional remote desktop, off by default, ported onto 3.40.8 so the 3.40 Nearby work stays. Turn it on in Settings on this PC. Viewers use the existing Drivebay sign-in and a 60-second one-time token. The browser viewer is at /remote. The Android app shows Desktop only while the PC has remote desktop on.
+- On Windows, when Drivebay runs as the LocalSystem service, screen capture and input go through the tray app in the signed-in session. The tray helper listens on 127.0.0.1 only and requires a local secret. A failed Windows capture is not replaced with the placeholder frame.
+- Desktop 3.40.9. Android 3.40.9 (versionCode 34010), so it installs over both 3.39.4 (34009) and 3.40.8 (34008).
+
 ## 3.40.2 (not released)
 
 - Android 3.40.2 (versionCode 34002). When the host phone denies a join request (from the notification's Deny or from My devices), the phone that asked now stops waiting. Before, the joining phone kept showing "Waiting for a trusted device ... tap Approve" until it timed out. The host phone now remembers a denied request for about 10 minutes (saved with its join requests, across restarts), and the joining phone's poll gets "403 <host name> denied this request." The waiting box closes and a message says the request was denied.

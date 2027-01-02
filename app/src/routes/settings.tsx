@@ -12,6 +12,7 @@ import { ANDROID_APK_URL, APP_VERSION, FEATURE_REQUEST_URL, PLAY_STORE_URL } fro
 import { clearStoredNext, rememberSettingsAfterLogin } from "@/lib/host-page.mjs";
 import { ApiTokens } from "@/components/settings/api-tokens";
 import { PhoneDriveMount } from "@/components/settings/phone-drive";
+import { RemoteDesktopSettings } from "@/components/settings/remote-desktop";
 import {
   JoinRequestsBanner,
   LinkedProvider,
@@ -548,6 +549,8 @@ function SettingsPage() {
 
         <SettingsGroup id="my-machines" title="My devices" hint="Machines on your own Mesa and Moon login, and people you invite. Trusted admin devices see each other's whole drives. Invited users only see the folders you grant.">
           <MyMachinesSection />
+
+          <RemoteDesktopSettings />
 
           <PhoneDriveMount />
         </SettingsGroup>

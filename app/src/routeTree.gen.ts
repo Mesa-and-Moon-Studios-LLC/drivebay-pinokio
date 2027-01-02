@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ExplorerRouteImport } from './routes/explorer'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as RemoteRouteImport } from './routes/remote'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ApiDownloadRouteImport } from './routes/api/download'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
@@ -19,6 +20,7 @@ import { Route as ApiUpdateApplyRouteImport } from './routes/api/update-apply'
 import { Route as ApiUpdateStatusRouteImport } from './routes/api/update-status'
 import { Route as ApiUploadRouteImport } from './routes/api/upload'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiRemoteDesktopSplatRouteImport } from './routes/api/remote-desktop/$'
 import { Route as ApiV1SplatRouteImport } from './routes/api/v1/$'
 import { Route as ApiXFileRouteImport } from './routes/api/x/file'
 import { Route as ApiXListRouteImport } from './routes/api/x/list'
@@ -40,6 +42,11 @@ const ExplorerRoute = ExplorerRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RemoteRoute = RemoteRouteImport.update({
+  id: '/remote',
+  path: '/remote',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -75,6 +82,11 @@ const ApiUploadRoute = ApiUploadRouteImport.update({
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRemoteDesktopSplatRoute = ApiRemoteDesktopSplatRouteImport.update({
+  id: '/api/remote-desktop/$',
+  path: '/api/remote-desktop/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
@@ -117,6 +129,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/explorer': typeof ExplorerRoute
   '/login': typeof LoginRoute
+  '/remote': typeof RemoteRoute
   '/settings': typeof SettingsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/health': typeof ApiHealthRoute
@@ -124,6 +137,7 @@ export interface FileRoutesByFullPath {
   '/api/update-status': typeof ApiUpdateStatusRoute
   '/api/upload': typeof ApiUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/remote-desktop/$': typeof ApiRemoteDesktopSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
   '/api/x/file': typeof ApiXFileRoute
   '/api/x/list': typeof ApiXListRoute
@@ -136,6 +150,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/explorer': typeof ExplorerRoute
   '/login': typeof LoginRoute
+  '/remote': typeof RemoteRoute
   '/settings': typeof SettingsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/health': typeof ApiHealthRoute
@@ -143,6 +158,7 @@ export interface FileRoutesByTo {
   '/api/update-status': typeof ApiUpdateStatusRoute
   '/api/upload': typeof ApiUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/remote-desktop/$': typeof ApiRemoteDesktopSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
   '/api/x/file': typeof ApiXFileRoute
   '/api/x/list': typeof ApiXListRoute
@@ -156,6 +172,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/explorer': typeof ExplorerRoute
   '/login': typeof LoginRoute
+  '/remote': typeof RemoteRoute
   '/settings': typeof SettingsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/health': typeof ApiHealthRoute
@@ -163,6 +180,7 @@ export interface FileRoutesById {
   '/api/update-status': typeof ApiUpdateStatusRoute
   '/api/upload': typeof ApiUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/remote-desktop/$': typeof ApiRemoteDesktopSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
   '/api/x/file': typeof ApiXFileRoute
   '/api/x/list': typeof ApiXListRoute
@@ -177,6 +195,7 @@ export interface FileRouteTypes {
     | '/'
     | '/explorer'
     | '/login'
+    | '/remote'
     | '/settings'
     | '/api/download'
     | '/api/health'
@@ -184,6 +203,7 @@ export interface FileRouteTypes {
     | '/api/update-status'
     | '/api/upload'
     | '/api/auth/$'
+    | '/api/remote-desktop/$'
     | '/api/v1/$'
     | '/api/x/file'
     | '/api/x/list'
@@ -196,6 +216,7 @@ export interface FileRouteTypes {
     | '/'
     | '/explorer'
     | '/login'
+    | '/remote'
     | '/settings'
     | '/api/download'
     | '/api/health'
@@ -203,6 +224,7 @@ export interface FileRouteTypes {
     | '/api/update-status'
     | '/api/upload'
     | '/api/auth/$'
+    | '/api/remote-desktop/$'
     | '/api/v1/$'
     | '/api/x/file'
     | '/api/x/list'
@@ -215,6 +237,7 @@ export interface FileRouteTypes {
     | '/'
     | '/explorer'
     | '/login'
+    | '/remote'
     | '/settings'
     | '/api/download'
     | '/api/health'
@@ -222,6 +245,7 @@ export interface FileRouteTypes {
     | '/api/update-status'
     | '/api/upload'
     | '/api/auth/$'
+    | '/api/remote-desktop/$'
     | '/api/v1/$'
     | '/api/x/file'
     | '/api/x/list'
@@ -235,6 +259,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ExplorerRoute: typeof ExplorerRoute
   LoginRoute: typeof LoginRoute
+  RemoteRoute: typeof RemoteRoute
   SettingsRoute: typeof SettingsRoute
   ApiDownloadRoute: typeof ApiDownloadRoute
   ApiHealthRoute: typeof ApiHealthRoute
@@ -242,6 +267,7 @@ export interface RootRouteChildren {
   ApiUpdateStatusRoute: typeof ApiUpdateStatusRoute
   ApiUploadRoute: typeof ApiUploadRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiRemoteDesktopSplatRoute: typeof ApiRemoteDesktopSplatRoute
   ApiV1SplatRoute: typeof ApiV1SplatRoute
   ApiXFileRoute: typeof ApiXFileRoute
   ApiXListRoute: typeof ApiXListRoute
@@ -272,6 +298,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/remote': {
+      id: '/remote'
+      path: '/remote'
+      fullPath: '/remote'
+      preLoaderRoute: typeof RemoteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -321,6 +354,13 @@ declare module '@tanstack/react-router' {
       path: '/api/auth/$'
       fullPath: '/api/auth/$'
       preLoaderRoute: typeof ApiAuthSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/remote-desktop/$': {
+      id: '/api/remote-desktop/$'
+      path: '/api/remote-desktop/$'
+      fullPath: '/api/remote-desktop/$'
+      preLoaderRoute: typeof ApiRemoteDesktopSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/$': {
@@ -379,6 +419,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ExplorerRoute: ExplorerRoute,
   LoginRoute: LoginRoute,
+  RemoteRoute: RemoteRoute,
   SettingsRoute: SettingsRoute,
   ApiDownloadRoute: ApiDownloadRoute,
   ApiHealthRoute: ApiHealthRoute,
@@ -386,6 +427,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiUpdateStatusRoute: ApiUpdateStatusRoute,
   ApiUploadRoute: ApiUploadRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiRemoteDesktopSplatRoute: ApiRemoteDesktopSplatRoute,
   ApiV1SplatRoute: ApiV1SplatRoute,
   ApiXFileRoute: ApiXFileRoute,
   ApiXListRoute: ApiXListRoute,

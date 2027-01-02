@@ -45,6 +45,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.lordstryfe.drivebay.remote.DrivebayHttp
+import com.lordstryfe.drivebay.remote.RemoteDesktopActivity
+import com.lordstryfe.drivebay.remote.RemoteDesktopStatus
+import com.lordstryfe.drivebay.remote.RemoteDesktopUrls
 import com.lordstryfe.drivebay.update.SideloadUpdatePrompt
 import com.lordstryfe.drivebay.update.UpdateCheckResult
 import com.lordstryfe.drivebay.update.UpdateInstaller
@@ -63,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var urlInput: EditText
     private lateinit var connectBtn: MaterialButton
     private lateinit var settingsFab: FloatingActionButton
+    private lateinit var desktopFab: FloatingActionButton
     private lateinit var wifiOnlyLarge: CheckBox
     private lateinit var rememberLogin: CheckBox
     private lateinit var serverNameInput: EditText
@@ -215,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         urlInput = findViewById(R.id.urlInput)
         connectBtn = findViewById(R.id.connectBtn)
         settingsFab = findViewById(R.id.settingsFab)
+        desktopFab = findViewById(R.id.desktopFab)
         wifiOnlyLarge = findViewById(R.id.wifiOnlyLarge)
         rememberLogin = findViewById(R.id.rememberLogin)
         serverNameInput = findViewById(R.id.serverNameInput)
@@ -263,6 +269,10 @@ class MainActivity : AppCompatActivity() {
                     showSetup(keepUrl = true)
                     return true
                 }
+                if (RemoteDesktopUrls.isRemoteDesktopUrl(url)) {
+                    openRemoteDesktop()
+                    return true
+                }
                 if (looksLikeDownload(url)) {
                     beginDownload(url, null, null)
                     return true
@@ -284,6 +294,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 view?.evaluateJavascript(PAGE_HOOK, null)
                 onServerUrlChanged(url)
+                refreshRemoteDesktopButton()
             }
 
             // The Drivebay UI is a single-page app: sign-in -> file browser is a pushState, not a page load.
@@ -352,6 +363,7 @@ class MainActivity : AppCompatActivity() {
 
         connectBtn.setOnClickListener { saveAndConnect() }
         settingsFab.setOnClickListener { showSetup(keepUrl = true) }
+        desktopFab.setOnClickListener { openRemoteDesktop() }
         downloadsBtn.setOnClickListener { downloadsList.show() }
         downloadsFab.setOnClickListener { downloadsList.show() }
         rememberLogin.setOnCheckedChangeListener { _, checked ->
@@ -428,6 +440,7 @@ class MainActivity : AppCompatActivity() {
         if (tailscalePanel.visibility == View.VISIBLE && isTailscaleInstalled()) {
             continueAfterTailscale()
         }
+        refreshRemoteDesktopButton()
     }
 
     override fun onPause() {
@@ -744,6 +757,77 @@ class MainActivity : AppCompatActivity() {
         pairedPcsBtn.visibility = visibility
     }
 
+    private fun refreshRemoteDesktopButton() {
+        if (!::desktopFab.isInitialized) return
+        if (webView.visibility != View.VISIBLE) {
+            desktopFab.visibility = View.GONE
+            return
+        }
+        val serverUrl = prefs.getString(KEY_URL, null)
+        if (serverUrl.isNullOrBlank()) {
+            desktopFab.visibility = View.GONE
+            return
+        }
+        val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
+        if (cookie.isBlank()) {
+            desktopFab.visibility = View.GONE
+            return
+        }
+        val userAgent = webView.settings.userAgentString ?: "DriveBayAndroid"
+        lifecycleScope.launch {
+            val enabled = withContext(Dispatchers.IO) {
+                runCatching {
+                    val result = DrivebayHttp.request(
+                        "GET",
+                        RemoteDesktopUrls.statusUrl(serverUrl),
+                        cookie,
+                        userAgent,
+                    )
+                    RemoteDesktopStatus.parse(result.status, result.body).enabled
+                }.getOrDefault(false)
+            }
+            desktopFab.visibility = if (enabled && webView.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun openRemoteDesktop() {
+        val serverUrl = prefs.getString(KEY_URL, null)
+        if (serverUrl.isNullOrBlank()) {
+            Toast.makeText(this, R.string.missing_url, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
+        if (cookie.isBlank()) {
+            Toast.makeText(this, R.string.remote_need_signin, Toast.LENGTH_LONG).show()
+            return
+        }
+        val userAgent = webView.settings.userAgentString ?: "DriveBayAndroid"
+        lifecycleScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val result = DrivebayHttp.request(
+                        "GET",
+                        RemoteDesktopUrls.statusUrl(serverUrl),
+                        cookie,
+                        userAgent,
+                    )
+                    RemoteDesktopStatus.parse(result.status, result.body)
+                }.getOrElse { RemoteDesktopStatus(false, false, it.message) }
+            }
+            if (!status.enabled) {
+                desktopFab.visibility = View.GONE
+                Toast.makeText(this@MainActivity, status.error ?: getString(R.string.remote_off), Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            startActivity(
+                Intent(this@MainActivity, RemoteDesktopActivity::class.java)
+                    .putExtra(RemoteDesktopActivity.EXTRA_SERVER, serverUrl)
+                    .putExtra(RemoteDesktopActivity.EXTRA_COOKIE, cookie)
+                    .putExtra(RemoteDesktopActivity.EXTRA_UA, userAgent),
+            )
+        }
+    }
+
     private fun showBrowser() {
         tailscalePanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
@@ -751,6 +835,7 @@ class MainActivity : AppCompatActivity() {
         settingsFab.visibility = View.VISIBLE
         downloadsFab.visibility = if (downloadsAttention > 0) View.VISIBLE else View.GONE
         syncShareChrome()
+        refreshRemoteDesktopButton()
     }
 
     private fun checkForUpdates() {
@@ -784,6 +869,7 @@ class MainActivity : AppCompatActivity() {
         tailscalePanel.visibility = View.GONE
         webView.visibility = View.GONE
         settingsFab.visibility = View.GONE
+        desktopFab.visibility = View.GONE
         downloadsFab.visibility = View.GONE
         setupPanel.visibility = View.VISIBLE
         syncShareChrome()
@@ -793,6 +879,7 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.GONE
         setupPanel.visibility = View.GONE
         settingsFab.visibility = View.GONE
+        desktopFab.visibility = View.GONE
         downloadsFab.visibility = View.GONE
         tailscalePanel.visibility = View.VISIBLE
         syncShareChrome()

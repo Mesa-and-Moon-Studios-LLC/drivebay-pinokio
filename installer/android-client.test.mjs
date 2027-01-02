@@ -11,11 +11,11 @@ function read(rel) {
   return fs.readFileSync(path.join(android, rel), "utf8");
 }
 
-test("android wrapper is version 3.39.3 and ignores secrets", () => {
+test("android wrapper is version 3.40.9 and ignores secrets", () => {
   const gradle = read("app/build.gradle.kts");
   assert.match(gradle, /applicationId = "com\.mesaandmoon\.drivebay"/);
-  assert.match(gradle, /versionCode = 33903/);
-  assert.match(gradle, /versionName = "3\.39\.3"/);
+  assert.match(gradle, /versionCode = 34010/);
+  assert.match(gradle, /versionName = "3\.40\.9"/);
   assert.equal(gradle.includes("signingConfigs"), false);
   assert.equal(gradle.includes("storePassword"), false);
   assert.equal(fs.existsSync(path.join(android, "gradlew")), true);
@@ -53,6 +53,11 @@ test("android download, tailscale, back, and port behavior is present", () => {
   assert.match(main, /DrivebayNative/);
   assert.match(main, /openAppSettings/);
   assert.match(main, /isAdminSettingsUrl/);
+  assert.match(main, /openRemoteDesktop/);
+  assert.match(main, /refreshRemoteDesktopButton/);
+  const remote = read("app/src/main/java/com/lordstryfe/drivebay/remote/RemoteDesktopActivity.kt");
+  assert.match(remote, /Remote session active|remote_active/);
+  assert.match(remote, /End session|remote_end|endSession/);
   assert.match(address, /fun isAdminSettingsPath/);
 
   const saver = read("app/src/main/java/com/lordstryfe/drivebay/MediaStoreSaver.kt");
