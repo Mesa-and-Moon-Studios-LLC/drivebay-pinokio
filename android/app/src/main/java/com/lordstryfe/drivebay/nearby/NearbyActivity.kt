@@ -2,6 +2,9 @@ package com.lordstryfe.drivebay.nearby
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -36,7 +39,17 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
         })
         status = TextView(this).apply { setTextColor(Color.parseColor("#E8EEF7")); setPadding(0, 24, 0, 16) }
         root.addView(status)
-        root.addView(Button(this).apply { text = "Scan"; setOnClickListener { startNearby() } })
+        val topButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        topButtons.addView(Button(this).apply { text = "Scan"; setOnClickListener { startNearby() } })
+        topButtons.addView(Button(this).apply {
+            text = "Copy Nearby log"
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Drivebay Nearby log", NearbyLog.dump()))
+                Toast.makeText(this@NearbyActivity, "Copied Nearby log.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        root.addView(topButtons)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
@@ -100,6 +113,14 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
             val kind = if (p.platform == "ios") "iPhone" else "Android"
             val line = NearbyTrust.rowText(p.name, kind, p.authenticated, p.joined, p.peerRefused)
             box.addView(TextView(this).apply { text = line; textSize = 17f; setTextColor(Color.parseColor("#E8EEF7")) })
+            if (!p.authenticated && p.status.isNotBlank()) {
+                box.addView(TextView(this).apply {
+                    text = p.status
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setPadding(0, 4, 0, 4)
+                })
+            }
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             if (!p.authenticated) row.addView(Button(this).apply { text = "Join"; setOnClickListener { NearbyEngine.join(p.linkKey) } })
             row.addView(Button(this).apply {

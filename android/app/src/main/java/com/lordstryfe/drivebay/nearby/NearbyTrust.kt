@@ -1,8 +1,11 @@
 package com.lordstryfe.drivebay.nearby
 
+import org.json.JSONObject
+
 /**
- * Pure rules for Nearby (Bluetooth) mutual authentication and the Nearby row label (3.40.3).
- * Kept free of Android types so JVM unit tests can cover them.
+ * Pure rules for Nearby (Bluetooth) mutual authentication, duplicate-link tie-breaking,
+ * and the Nearby row label (3.40.3 / 3.40.4).
+ * Kept free of Android types so JVM unit tests can cover them directly.
  */
 object NearbyTrust {
     const val NOT_TRUSTED = "not-trusted"
@@ -26,10 +29,57 @@ object NearbyTrust {
         return null
     }
 
+    /** Inbound PhoneShareStore scopes that count as full device trust. */
+    fun isTrustedInboundScope(scope: String?): Boolean = scope == "full" || scope == "admin"
+
+    /**
+     * Deterministic tie-breaker when both phones scan and advertise and open two BLE links
+     * at the same time (3.40.4). The phone with the smaller machineId is the canonical central;
+     * the phone with the larger machineId is the canonical peripheral.
+     */
+    fun isCanonicalLink(selfId: String, peerId: String, isCentral: Boolean): Boolean =
+        (selfId < peerId) == isCentral
+
+    /**
+     * True when a newly arriving duplicate link should replace the existing link for the same peer.
+     * Both phones converge on the single canonical link regardless of arrival order.
+     */
+    fun preferNewLink(selfId: String, peerId: String, existingIsCentral: Boolean, newIsCentral: Boolean): Boolean {
+        val newCanonical = isCanonicalLink(selfId, peerId, newIsCentral)
+        val existingCanonical = isCanonicalLink(selfId, peerId, existingIsCentral)
+        return newCanonical && !existingCanonical
+    }
+
+    /** Look up [machineId]'s registered public key in a saved mesa-devices-cache JSON string. */
+    fun extractPublicKeyFromDevicesCache(
+        cacheJson: String,
+        machineId: String,
+        decryptRow: ((JSONObject) -> JSONObject?)? = null,
+    ): String? {
+        if (cacheJson.isBlank() || machineId.isBlank()) return null
+        val machines = runCatching { JSONObject(cacheJson).optJSONArray("machines") }.getOrNull() ?: return null
+        for (i in 0 until machines.length()) {
+            val raw = machines.optJSONObject(i) ?: continue
+            val row = if (raw.optString("publicKey").isBlank() &&
+                raw.optInt("envelopeVersion") == 2 &&
+                raw.optString("ciphertext").isNotBlank() &&
+                decryptRow != null
+            ) {
+                runCatching { decryptRow(raw) }.getOrNull() ?: raw
+            } else {
+                raw
+            }
+            if (row.optString("machineId") == machineId) {
+                return row.optString("publicKey").takeIf { it.isNotBlank() }
+            }
+        }
+        return null
+    }
+
     /** A stored credential whose change can change who this phone trusts. */
     fun isTrustKey(key: String?): Boolean {
         if (key == null) return true // cleared prefs
-        return key.startsWith("link-") || key.startsWith("nearby-pub-") || key.startsWith("reciprocal-")
+        return key.startsWith("link-") || key.startsWith("nearby-pub-") || key.startsWith("reciprocal-") || key == "mesa-devices-cache"
     }
 
     /** Send (or re-send) our auth on a live session that is not authenticated yet. */
@@ -55,5 +105,36 @@ object NearbyTrust {
         KEY_MISMATCH -> name + "'s device key did not match the one saved for it."
         BAD_SIGNATURE -> name + " could not verify this phone's signature."
         else -> null
+    }
+
+    /** Short diagnostic line shown under an unauthenticated Nearby row (3.40.4). */
+    fun detailLine(
+        peerName: String,
+        peerReject: String,
+        localReject: String,
+        knownKeyPresent: Boolean,
+        trustsPeer: Boolean,
+        hasPrivateKey: Boolean,
+    ): String {
+        if (peerReject.isNotBlank()) return "Refused: " + reasonWords(peerReject)
+        if (!hasPrivateKey) return "Waiting: this phone has no device key"
+        if (localReject.isNotBlank()) return when (localReject) {
+            UNKNOWN_KEY -> "Waiting: no key saved for $peerName"
+            NOT_TRUSTED -> "Waiting: this phone does not trust $peerName yet"
+            KEY_MISMATCH -> "Waiting: key mismatch for $peerName"
+            BAD_SIGNATURE -> "Waiting: bad signature from $peerName"
+            else -> "Waiting: $localReject"
+        }
+        if (!knownKeyPresent) return "Waiting: no key saved for $peerName"
+        if (!trustsPeer) return "Waiting: this phone does not trust $peerName yet"
+        return "Waiting: confirming identity with $peerName"
+    }
+
+    private fun reasonWords(reason: String): String = when (reason) {
+        NOT_TRUSTED -> "not trusted"
+        UNKNOWN_KEY -> "unknown key"
+        KEY_MISMATCH -> "key mismatch"
+        BAD_SIGNATURE -> "bad signature"
+        else -> reason
     }
 }

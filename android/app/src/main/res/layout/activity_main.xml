@@ -428,6 +428,16 @@
                     android:orientation="vertical" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/appVersionText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:layout_marginBottom="8dp"
+                    android:gravity="center_horizontal"
+                    android:textColor="#64748B"
+                    android:textSize="12sp" />
+
             </LinearLayout>
         </ScrollView>
 

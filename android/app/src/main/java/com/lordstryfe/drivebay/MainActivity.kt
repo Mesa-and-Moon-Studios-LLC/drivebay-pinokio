@@ -233,6 +233,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.nearbyBtn)?.setOnClickListener {
             startActivity(Intent(this, com.lordstryfe.drivebay.nearby.NearbyActivity::class.java))
         }
+        findViewById<TextView>(R.id.appVersionText)?.text = "Drivebay " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")" 
         MesaPanel.consume(this, intent)
         reviewJoinRequests(intent)
         renderPhoneShare()

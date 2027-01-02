@@ -47,6 +47,9 @@ object NearbyBle {
     private val subscribed = ConcurrentHashMap.newKeySet<String>()
     private val queues = ConcurrentHashMap<String, LinkedBlockingQueue<ByteArray>>()
     private val seen = ConcurrentHashMap.newKeySet<String>()
+    /** Central links whose onLinkOpen has run; early TX notifications wait here instead of being dropped (3.40.4). */
+    private val opened = ConcurrentHashMap.newKeySet<String>()
+    private val earlyFrames = ConcurrentHashMap<String, MutableList<ByteArray>>()
     /** One outstanding write/notification per link; released by the completion callback. */
     private val credits = ConcurrentHashMap<String, Semaphore>()
     private fun credit(key: String) = credits.getOrPut(key) { Semaphore(1) }
@@ -100,7 +103,7 @@ object NearbyBle {
         centrals.clear()
         runCatching { server?.close() }
         server = null
-        serverPeers.clear(); subscribed.clear(); seen.clear(); queues.clear()
+        serverPeers.clear(); subscribed.clear(); seen.clear(); queues.clear(); opened.clear(); earlyFrames.clear()
     }
 
     private fun openServer() {
@@ -191,7 +194,13 @@ object NearbyBle {
         override val key = serverKey(d)
         override val maxFrame get() = frameSize(key)
         override fun send(kind: Int, bytes: ByteArray) { queueFor(key).offer(bytes) }
-        override fun close() { runCatching { server?.cancelConnection(d) } }
+        override fun close() {
+            subscribed.remove(d.address)
+            queues.remove(key)
+            credits.remove(key)
+            // Do not cancel the shared BLE ACL if our winning central link is talking to the same device.
+            if (!centrals.containsKey(d.address)) runCatching { server?.cancelConnection(d) }
+        }
     }
 
     private val centralCallback = object : BluetoothGattCallback() {
@@ -199,12 +208,16 @@ object NearbyBle {
             val key = centralKey(g.device)
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 centrals[key.removePrefix("c:")] = g
+                NearbyLog.add("ble-central-conn $key")
                 if (!g.requestMtu(517)) g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 centrals.remove(g.device.address)
                 queues.remove(key)
                 credits.remove(key)
                 seen.remove(g.device.address)
+                opened.remove(key)
+                earlyFrames.remove(key)
+                NearbyLog.add("ble-central-disc $key status=$status")
                 NearbyEngine.onLinkClosed(key)
                 runCatching { g.close() }
             }
@@ -236,11 +249,32 @@ object NearbyBle {
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (descriptor.uuid == NearbyIds.CCCD) NearbyEngine.onLinkOpen(centralLink(g))
+            if (descriptor.uuid == NearbyIds.CCCD) {
+                val key = centralKey(g.device)
+                NearbyEngine.onLinkOpen(centralLink(g))
+                opened.add(key)
+                val buffered = earlyFrames.remove(key)
+                if (buffered != null) {
+                    synchronized(buffered) { buffered.forEach { NearbyEngine.onLinkBytes(key, it) } }
+                }
+            }
+        }
+
+        private fun onTxFrame(g: BluetoothGatt, value: ByteArray) {
+            val key = centralKey(g.device)
+            if (opened.contains(key)) {
+                NearbyEngine.onLinkBytes(key, value)
+            } else {
+                val list = earlyFrames.getOrPut(key) { mutableListOf() }
+                synchronized(list) {
+                    if (opened.contains(key)) NearbyEngine.onLinkBytes(key, value)
+                    else list.add(value.copyOf())
+                }
+            }
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
-            if (ch.uuid == NearbyIds.TX) NearbyEngine.onLinkBytes(centralKey(g.device), value)
+            if (ch.uuid == NearbyIds.TX) onTxFrame(g, value)
         }
 
         @Deprecated("Deprecated in Java")
@@ -248,7 +282,7 @@ object NearbyBle {
             if (Build.VERSION.SDK_INT < 33) {
                 @Suppress("DEPRECATION")
                 val v = ch.value ?: return
-                if (ch.uuid == NearbyIds.TX) NearbyEngine.onLinkBytes(centralKey(g.device), v)
+                if (ch.uuid == NearbyIds.TX) onTxFrame(g, v)
             }
         }
     }
@@ -291,7 +325,9 @@ object NearbyBle {
             if (descriptor.uuid == NearbyIds.CCCD) {
                 if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
                 if (subscribed.add(device.address)) {
-                    startWriter(serverKey(device)) { frame -> notifyServer(device, frame) }
+                    val key = serverKey(device)
+                    NearbyLog.add("ble-server-sub $key")
+                    startWriter(key) { frame -> notifyServer(device, frame) }
                     NearbyEngine.onLinkOpen(serverLink(device))
                 }
             } else if (responseNeeded) {
