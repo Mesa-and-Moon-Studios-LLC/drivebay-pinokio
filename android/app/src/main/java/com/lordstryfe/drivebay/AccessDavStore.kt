@@ -22,6 +22,15 @@ class AccessDavStore(
 
     override fun move(from: String, to: String): Boolean = writable(from) && writable(to) && inner.move(from, to)
 
+    override fun openRead(path: String, start: Long, length: Long) = inner.openRead(path, start, length)
+
+    override fun putStream(path: String, input: java.io.InputStream, length: Long): Boolean =
+        writable(path) && inner.putStream(path, input, length)
+
+    override fun copy(from: String, to: String, overwrite: Boolean): Boolean = writable(to) && inner.copy(from, to, overwrite)
+
+    override val streams: Boolean get() = inner.streams
+
     companion object {
         fun folderWritable(path: String, accessOf: (name: String) -> String): Boolean {
             val top = path.trim('/').substringBefore('/')

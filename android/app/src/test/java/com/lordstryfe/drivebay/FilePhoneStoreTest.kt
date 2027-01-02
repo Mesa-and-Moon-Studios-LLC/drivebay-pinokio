@@ -55,7 +55,7 @@ class FilePhoneStoreTest {
     @Test fun getPutMkcolMoveDelete() {
         val got = dav("GET", "/Download/report.pdf")
         assertEquals(200, got.status)
-        assertEquals("pdf", String(got.body))
+        assertEquals("pdf", String(got.stream!!.use { it.readBytes() }))
         assertEquals("3", got.headers["Content-Length"])
         assertEquals(405, dav("GET", "/Download").status)
         assertEquals(404, dav("GET", "/Download/missing").status)

@@ -6,7 +6,8 @@
  * pending-account.json, this process creates that one account through the
  * sign-up API and then deletes the file. It does not disable auth.
  */
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
+import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +15,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isPortFree, readConfig, readJson, resolveListenPort, usernameToEmail } from "./lib.mjs";
 import { readInstalledVersion, writeUpdateStatus } from "./update-policy.mjs";
+import { consumeRestartFlag, decideLauncherAction, parseScQuery } from "./windows-startup.mjs";
+import { parseLaunchctlOutput, parseSystemctlOutput, LINUX_SYSTEM_UNIT, MAC_DAEMON_LABEL } from "./unix-startup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -69,6 +72,51 @@ function pidAlive(pid) {
     return false;
   }
 }
+
+function queryServiceState() {
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync("sc.exe", ["query", "Drivebay"], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 5000,
+      });
+      return parseScQuery(out).state;
+    } catch (err) {
+      return parseScQuery(String(err.stdout || err.stderr || err.message || "")).state;
+    }
+  }
+  if (process.platform === "darwin") {
+    try {
+      const out = execFileSync("launchctl", ["print", `system/${MAC_DAEMON_LABEL}`], {
+        encoding: "utf8",
+        timeout: 5000,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return parseLaunchctlOutput(out).state;
+    } catch (err) {
+      return parseLaunchctlOutput(String(err.stdout || err.stderr || err.message || "")).state;
+    }
+  }
+  if (process.platform === "linux") {
+    try {
+      const out = execFileSync(
+        "systemctl",
+        ["show", LINUX_SYSTEM_UNIT, "-p", "LoadState", "-p", "ActiveState", "-p", "SubState"],
+        { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const parsed = parseSystemctlOutput(out);
+      if (!parsed.available) return "unmanaged";
+      return parsed.state;
+    } catch (err) {
+      const parsed = parseSystemctlOutput(String(err.stdout || err.stderr || err.message || ""));
+      if (!parsed.available) return "unmanaged";
+      return parsed.state;
+    }
+  }
+  return "absent";
+}
+
 
 function readPid(home) {
   try {
@@ -296,6 +344,14 @@ async function noteDesktopUpdate(home) {
 
 async function main() {
   const home = defaultHome();
+  // --stop is used by the installer before it replaces program files.
+  // Do not refresh update-status here: that would stamp the old version and
+  // the new process would keep it for 12 hours.
+  if (process.argv.includes("--stop")) {
+    await stop(home);
+    return;
+  }
+
   void noteDesktopUpdate(home);
 
   if (process.argv[2] === "reset-password") {
@@ -318,11 +374,6 @@ async function main() {
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(home, "data"), { recursive: true });
 
-  if (process.argv.includes("--stop")) {
-    await stop(home);
-    return;
-  }
-
   let config;
   try {
     config = readConfig(home);
@@ -333,38 +384,59 @@ async function main() {
   const port = resolveListenPort(home, config.port);
   const origin = `http://127.0.0.1:${port}`;
   const existing = readPid(home);
-  if (existing && pidAlive(existing) && existing !== process.pid) {
-    const ready = await waitForLogin(origin, home, 4_000);
-    if (ready) {
-      log(home, `Drivebay is already running. This PC opens settings at ${origin}/settings`);
-      if (config.mode === "tailscale") {
-        log(home, `Tailscale: other devices on your tailnet use http://<this-pc-tailscale-name>:${port}/`);
-      } else if (config.mode === "both") {
-        log(
-          home,
-          `Tailscale + Local: Tailscale stays open. Public access starts off until you turn it on from this PC or over Tailscale.`,
-        );
-      } else {
-        log(home, `Forward TCP port ${port} on your router if other devices cannot connect.`);
-      }
-      openBrowser(`${origin}/settings`);
-      return;
-    }
+  const pidIsOther = Boolean(existing && pidAlive(existing) && existing !== process.pid);
+  const serviceState = queryServiceState();
+  const serviceRole = process.env.DRIVEBAY_SERVICE === "1";
+  let looks = false;
+  if (!serviceRole && (pidIsOther || serviceState === "running" || serviceState === "starting")) {
+    looks = await waitForLogin(origin, home, serviceState === "starting" ? 8_000 : 4_000);
   }
-  try {
-    fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
-  } catch {
-    /* ignore */
-  }
-
   const free = await isPortFree(port);
-  if (!free) {
+  if (!serviceRole && !looks && !free) {
+    looks = await waitForLogin(origin, home, 2_000);
+  }
+  const action = decideLauncherAction({
+    serviceRole,
+    serviceState,
+    portInUse: !free || looks,
+    looksLikeDrivebay: looks,
+    pidAlive: pidIsOther,
+  });
+  if (action === "attach") {
+    log(home, `Drivebay is already running. This PC opens settings at ${origin}/settings`);
+    if (config.mode === "tailscale") {
+      log(home, `Tailscale: other devices on your tailnet use http://<this-pc-tailscale-name>:${port}/`);
+    } else if (config.mode === "both") {
+      log(
+        home,
+        `Tailscale + Local: Tailscale stays open. Public access starts off until you turn it on from this PC or over Tailscale.`,
+      );
+    } else {
+      log(home, `Forward TCP port ${port} on your router if other devices cannot connect.`);
+    }
+    openBrowser(`${origin}/settings`);
+    return;
+  }
+  if (action === "service-stopped") {
+    log(
+      home,
+      "The Drivebay service is installed but stopped. Start it from Settings. This copy will not start a second server.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (action === "port-busy") {
     alertUser(
       home,
       `Port ${port} is already in use, so Drivebay did not start. Pick a free port in the installer or in Settings.`,
     );
     process.exitCode = 1;
     return;
+  }
+  try {
+    fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
+  } catch {
+    /* ignore */
   }
 
   const serverEntry = path.join(appDir(), "server", "index.mjs");
@@ -395,20 +467,77 @@ async function main() {
       VITE_AUTH_ENABLED: "true",
   };
   delete serverEnv.DRIVEBAY_PINOKIO;
-  const child = spawn(process.execPath, [serverEntry], {
-    cwd: appDir(),
-    windowsHide: true,
-    stdio: ["ignore", logFd, logFd],
-    env: serverEnv,
-  });
+  // The server runs under this launcher. If it dies on its own, or stops answering,
+  // the launcher starts it again so the PC does not stay dark until someone opens the tray.
+  let child = null;
+  let stopping = false;
+  let watchdogKill = false;
+  let healthFails = 0;
+  let upSince = 0;
+  const restartTimes = [];
 
-  const shutdown = (code) => {
+  const removePid = () => {
     try {
       fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
     } catch {
       /* ignore */
     }
-    if (child.exitCode !== null || child.signalCode !== null) process.exit(code);
+  };
+
+  const startChild = () => {
+    watchdogKill = false;
+    healthFails = 0;
+    // Give a fresh server 90 seconds to start before the watchdog judges it.
+    upSince = Date.now() + 90_000;
+    const spawned = spawn(process.execPath, [serverEntry], {
+      cwd: appDir(),
+      windowsHide: true,
+      stdio: ["ignore", logFd, logFd],
+      env: serverEnv,
+    });
+    child = spawned;
+    spawned.on("exit", (code, signal) => onChildExit(spawned, code, signal));
+    spawned.on("error", (err) => log(home, `Could not start the Drivebay server: ${err.message}`));
+    return spawned;
+  };
+
+  const onChildExit = (exited, code, signal) => {
+    if (exited !== child) return;
+    log(home, `Drivebay server exited (${code ?? signal ?? 0}).`);
+    // A clean exit (0) is a deliberate stop or "restart Drivebay" from Settings. Anything else is a crash or a kill.
+    const crashed = !stopping && (watchdogKill || (code != null && code !== 0) || (code == null && signal));
+    if (!crashed) {
+      if (!stopping && consumeRestartFlag(home, fs)) {
+        log(home, "Restarting the Drivebay server after a request from Settings.");
+        startChild();
+        return;
+      }
+      removePid();
+      process.exit(code == null ? 0 : code);
+      return;
+    }
+    const now = Date.now();
+    while (restartTimes.length && now - restartTimes[0] > 10 * 60_000) restartTimes.shift();
+    if (restartTimes.length >= 6) {
+      log(home, "Drivebay server keeps stopping (6 times in 10 minutes). Not restarting it again.");
+      removePid();
+      process.exit(code || 1);
+      return;
+    }
+    restartTimes.push(now);
+    const delay = Math.min(15_000, 1_000 * restartTimes.length);
+    log(home, `Restarting the Drivebay server in ${Math.round(delay / 1000)} seconds.`);
+    setTimeout(() => {
+      if (stopping) return;
+      startChild();
+      log(home, `Drivebay server restarted on port ${port}.`);
+    }, delay);
+  };
+
+  const shutdown = (code) => {
+    stopping = true;
+    removePid();
+    if (!child || child.exitCode !== null || child.signalCode !== null) process.exit(code);
     // The server closes its port on SIGTERM but can keep running. Kill it after 5 seconds.
     const force = setTimeout(() => {
       try {
@@ -429,15 +558,40 @@ async function main() {
   };
   process.on("SIGTERM", () => shutdown(0));
   process.on("SIGINT", () => shutdown(0));
-  child.on("exit", (code) => {
-    log(home, `Drivebay server exited (${code ?? 0}).`);
-    try {
-      fs.rmSync(path.join(home, "drivebay.pid"), { force: true });
-    } catch {
-      /* ignore */
+  startChild();
+
+  // Watchdog: a server that holds its port but never answers is killed and restarted.
+  const probeServer = () =>
+    new Promise((resolve) => {
+      const req = http.get(`${origin}/login`, { timeout: 10_000, agent: false }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode > 0 && res.statusCode < 500));
+        res.on("error", () => resolve(false));
+      });
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.on("error", () => resolve(false));
+    });
+  const watchdog = setInterval(async () => {
+    if (stopping || !child || !upSince || Date.now() < upSince) return;
+    if (await probeServer()) {
+      healthFails = 0;
+      return;
     }
-    process.exit(code == null ? 0 : code);
-  });
+    healthFails += 1;
+    if (healthFails < 4) return;
+    log(home, `Drivebay server stopped answering (${healthFails} failed checks). Restarting it.`);
+    healthFails = 0;
+    watchdogKill = true;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* already stopped */
+    }
+  }, 15_000);
+  watchdog.unref?.();
 
   log(home, `Starting Drivebay on port ${port} (${config.mode}).`);
   if (config.mode === "tailscale") {
@@ -459,6 +613,7 @@ async function main() {
     alertUser(home, "Drivebay did not start. Open drivebay.log in the Drivebay data folder.");
     shutdown(1);
   }
+  upSince = Date.now();
   await ensureAccount(home, origin);
   // This PC opens settings. Other devices still use the shared address for the file browser.
   openBrowser(`${origin}/settings`);

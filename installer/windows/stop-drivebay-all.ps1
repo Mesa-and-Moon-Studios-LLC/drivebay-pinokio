@@ -10,6 +10,24 @@ $serverPattern = '(?i)\\drivebay[^\\"]*\\(launcher\.mjs|app\\server\\index\.mjs)
 $me = $PID
 $stopped = @()
 
+# Stop the Windows service first so it does not start the server again.
+$sc = Get-Command sc.exe -ErrorAction SilentlyContinue
+if ($sc) {
+  $query = ""
+  try { $query = (& $sc.Source query Drivebay 2>&1 | Out-String) } catch { $query = [string]$_ }
+  if ($query -match 'STATE\s*:\s*\d+\s+' -and $query -notmatch '(?i)does not exist') {
+    & $sc.Source stop Drivebay 1>$null 2>$null
+    $stopped += "service Drivebay"
+    Start-Sleep -Milliseconds 400
+  }
+}
+$winsw = Get-Process -Name "DrivebayService" -ErrorAction SilentlyContinue
+if ($winsw) {
+  foreach ($proc in @($winsw)) { & taskkill.exe /PID $proc.Id /T /F *> $null }
+  $stopped += "DrivebayService.exe"
+}
+
+
 function Get-DrivebayProcesses {
   Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $me -and (

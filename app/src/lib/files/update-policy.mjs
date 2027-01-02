@@ -204,6 +204,10 @@ export async function checkDesktopUpdate(versionText, options = {}) {
   const platform = options.platform || platformId();
   const previous = options.previous || null;
   if (previous?.action && !shouldCheck(previous.checkedAt, now, force, previous.reason)) {
+    const version = readInstalledVersion(versionText);
+    if (version && previous.version && version !== previous.version) {
+      return { ...previous, version };
+    }
     return previous;
   }
   const release = await fetchLatestRelease(options.fetchImpl, options.releasesUrl);

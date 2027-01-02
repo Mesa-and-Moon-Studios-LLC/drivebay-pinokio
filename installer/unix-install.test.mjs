@@ -85,3 +85,72 @@ test("unix install writes the account, updates in place, and uninstalls", { skip
     fs.rmSync(bin, { recursive: true, force: true });
   }
 });
+
+function fakeTool(dir, name, body) {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  fs.chmodSync(file, 0o755);
+}
+
+function updateWithFakes({ fakes }) {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), "drivebay-src-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "drivebay-home-"));
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "drivebay-bin-"));
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "drivebay-tools-"));
+  const log = path.join(tools, "calls.log");
+  fs.writeFileSync(path.join(source, "VERSION.txt"), "Drivebay for Pinokio - 3.39.3\n");
+  fs.writeFileSync(path.join(source, "node-version.txt"), "22.23.3\n");
+  fs.writeFileSync(path.join(source, "launcher.mjs"), "console.log('drivebay')\n");
+  fs.mkdirSync(path.join(source, "app"));
+  fs.writeFileSync(path.join(home, "config.json"), '{"port":28766,"mode":"tailscale","version":"3.38.1"}\n');
+  for (const [name, body] of Object.entries(fakes)) fakeTool(tools, name, body.replaceAll("$LOG", log));
+  const env = {
+    ...process.env,
+    PATH: `${tools}:${process.env.PATH}`,
+    DRIVEBAY_SOURCE: source,
+    DRIVEBAY_HOME: home,
+    DRIVEBAY_BIN_DIR: bin,
+    DRIVEBAY_SKIP_NODE: "1",
+    DRIVEBAY_SKIP_START: "1",
+    DRIVEBAY_NO_BROWSER: "1",
+  };
+  delete env.DRIVEBAY_SKIP_SERVICE;
+  try {
+    const run = spawnSync("bash", [script], { encoding: "utf8", env, timeout: 20000 });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+    return { run, calls, config: JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")) };
+  } finally {
+    for (const dir of [source, home, bin, tools]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a Mac update restarts a login item that is loaded but stopped", { skip: !bash() }, () => {
+  const fakes = {
+    uname: 'if [ "$1" = "-s" ]; then echo Darwin; else /usr/bin/uname "$@"; fi',
+    launchctl: 'echo "$@" >> $LOG\nif [ "$1" = print ]; then echo "state = not running"; fi\nexit 0',
+  };
+  const { run, calls, config } = updateWithFakes({ fakes });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(calls, /kickstart gui\/\d+\/com\.mesaandmoon\.drivebay/);
+  assert.equal(config.version, "3.39.3");
+  assert.equal(config.port, 28766);
+});
+
+test("a Mac update leaves a running login item alone", { skip: !bash() }, () => {
+  const fakes = {
+    uname: 'if [ "$1" = "-s" ]; then echo Darwin; else /usr/bin/uname "$@"; fi',
+    launchctl: 'echo "$@" >> $LOG\nif [ "$1" = print ]; then printf "\\tstate = running\\n"; fi\nexit 0',
+  };
+  const { run, calls } = updateWithFakes({ fakes });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.doesNotMatch(calls, /kickstart/);
+});
+
+test("a Linux update starts a systemd user unit that was stopped", { skip: !bash() || process.platform === "darwin" }, () => {
+  const fakes = {
+    systemctl: 'echo "$@" >> $LOG\ncase "$2" in is-active) exit 3;; esac\nexit 0',
+  };
+  const { run, calls } = updateWithFakes({ fakes });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(calls, /--user start drivebay\.service/);
+});

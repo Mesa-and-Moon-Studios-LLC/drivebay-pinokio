@@ -10,6 +10,30 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+
+const WINSW_VERSION = "2.12.0";
+const WINSW_NAME = "WinSW.NET461.exe";
+const WINSW_URL = `https://github.com/winsw/winsw/releases/download/v${WINSW_VERSION}/${WINSW_NAME}`;
+const WINSW_SHA256 = "b5066b7bbdfba1293e5d15cda3caaea88fbeab35bd5b38c41c913d492aadfc4f";
+
+async function stageWinsw(windowsDir) {
+  const dest = path.join(windowsDir, "DrivebayService.exe");
+  console.log(`downloading ${WINSW_URL}`);
+  const response = await fetch(WINSW_URL);
+  if (!response.ok) {
+    console.error(`WinSW download failed: HTTP ${response.status}`);
+    process.exit(1);
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const got = crypto.createHash("sha256").update(bytes).digest("hex");
+  if (got !== WINSW_SHA256) {
+    console.error(`WinSW checksum mismatch: ${got} != ${WINSW_SHA256}`);
+    process.exit(1);
+  }
+  fs.writeFileSync(dest, bytes);
+  console.log("WinSW checksum ok");
+}
+
 function extractZip(zipPath, dest) {
   const python = [
     "-c",
@@ -62,6 +86,8 @@ for (const name of ["launcher.mjs", "lib.mjs", "reset-password.mjs", "phone-driv
 }
 fs.copyFileSync(path.join(root, "app/src/lib/files/update-policy.mjs"), path.join(staging, "update-policy.mjs"));
 fs.copyFileSync(path.join(root, "app/src/lib/files/update-apply.mjs"), path.join(staging, "update-apply.mjs"));
+fs.copyFileSync(path.join(root, "app/src/lib/files/windows-startup.mjs"), path.join(staging, "windows-startup.mjs"));
+fs.copyFileSync(path.join(root, "app/src/lib/files/unix-startup.mjs"), path.join(staging, "unix-startup.mjs"));
 fs.copyFileSync(path.join(root, "app/src/lib/files/phone-drive.mjs"), path.join(staging, "phone-drive-lib.mjs"));
 fs.copyFileSync(path.join(root, "version-manifest.json"), path.join(staging, "version-manifest.json"));
 fs.copyFileSync(path.join(root, "reset-password.ps1"), path.join(staging, "reset-password.ps1"));
@@ -72,6 +98,7 @@ if (!fs.existsSync(trayExe)) {
 }
 fs.copyFileSync(trayExe, path.join(staging, "DrivebayTray.exe"));
 fs.cpSync(path.join(here, "windows"), path.join(staging, "windows"), { recursive: true });
+await stageWinsw(path.join(staging, "windows"));
 fs.cpSync(path.join(here, "assets"), path.join(staging, "assets"), { recursive: true });
 fs.copyFileSync(path.join(root, "VERSION.txt"), path.join(staging, "VERSION.txt"));
 

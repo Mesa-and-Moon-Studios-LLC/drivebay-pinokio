@@ -1,0 +1,7 @@
+noVNC 1.7.0 library files vendored unmodified from
+https://github.com/novnc/noVNC/tree/v1.7.0
+
+core/ is MPL-2.0. vendor/pako is MIT.
+See LICENSE.txt, AUTHORS, and LICENSE.MPL-2.0.
+
+Do not edit these files. Drivebay's viewer chrome lives in app/src/routes/remote.tsx.

@@ -11,11 +11,11 @@ function read(rel) {
   return fs.readFileSync(path.join(android, rel), "utf8");
 }
 
-test("android wrapper is version 3.37.1 and ignores secrets", () => {
+test("android wrapper is version 3.40.9 and ignores secrets", () => {
   const gradle = read("app/build.gradle.kts");
   assert.match(gradle, /applicationId = "com\.mesaandmoon\.drivebay"/);
-  assert.match(gradle, /versionCode = 33701/);
-  assert.match(gradle, /versionName = "3\.37\.1"/);
+  assert.match(gradle, /versionCode = 34010/);
+  assert.match(gradle, /versionName = "3\.40\.9"/);
   assert.equal(gradle.includes("signingConfigs"), false);
   assert.equal(gradle.includes("storePassword"), false);
   assert.equal(fs.existsSync(path.join(android, "gradlew")), true);
@@ -53,6 +53,11 @@ test("android download, tailscale, back, and port behavior is present", () => {
   assert.match(main, /DrivebayNative/);
   assert.match(main, /openAppSettings/);
   assert.match(main, /isAdminSettingsUrl/);
+  assert.match(main, /openRemoteDesktop/);
+  assert.match(main, /refreshRemoteDesktopButton/);
+  const remote = read("app/src/main/java/com/lordstryfe/drivebay/remote/RemoteDesktopActivity.kt");
+  assert.match(remote, /Remote session active|remote_active/);
+  assert.match(remote, /End session|remote_end|endSession/);
   assert.match(address, /fun isAdminSettingsPath/);
 
   const saver = read("app/src/main/java/com/lordstryfe/drivebay/MediaStoreSaver.kt");
@@ -114,13 +119,22 @@ test("android download, tailscale, back, and port behavior is present", () => {
   assert.match(layout, /android:layout_weight="1"/);
   const policy = fs.readFileSync(path.join(root, "server/drivebay/version.json"), "utf8");
   assert.match(policy, /"minVersionCode": 33400/);
-  assert.match(policy, /"latestVersionCode": 33701/);
+  assert.match(policy, /"latestVersionCode": 33801/);
   const manifestJson = fs.readFileSync(path.join(root, "version-manifest.json"), "utf8");
-  assert.match(manifestJson, /"androidVersionCode": 33701/);
+  assert.match(manifestJson, /"androidVersionCode": 33801/);
   assert.match(manifest, /MANAGE_EXTERNAL_STORAGE/);
   assert.match(manifest, /RECEIVE_BOOT_COMPLETED/);
   assert.match(read("app/src/main/java/com/lordstryfe/drivebay/PhoneShareService.kt"), /Executors\.newSingleThreadExecutor/);
   assert.match(read("app/src/main/java/com/lordstryfe/drivebay/PhoneShareService.kt"), /CrashLog\.record/);
   assert.match(read("app/src/main/java/com/lordstryfe/drivebay/PhoneShareService.kt"), /bindMore/);
   assert.match(main, /phone_share_whole/);
+});
+
+test("android explorer offers Move and clears the paste box when a paste ends", () => {
+  const browser = read("app/src/main/java/com/lordstryfe/drivebay/LinkedBrowserActivity.kt");
+  assert.match(browser, /"Move" to \{ if \(canWrite\("rename"\)\) copySelection\(true\)/);
+  assert.equal(browser.includes('"Cut" to'), false);
+  assert.match(browser, /if \(!ExplorerTransfer\.keepClipboard\(outcome\)\) ExplorerClipboard\.clip = null/);
+  const transfer = read("app/src/main/java/com/lordstryfe/drivebay/ExplorerSources.kt");
+  assert.ok(transfer.indexOf("verifyTree(source, item.path") < transfer.indexOf("source.delete(item.path, item.isDir)"));
 });

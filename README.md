@@ -1,6 +1,6 @@
 # Drivebay
 
-**[Download for Windows](https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/releases/latest/download/Drivebay-Setup-3.37.1.exe)**
+**[Download for Windows](https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/releases/latest/download/Drivebay-Setup-3.39.3.exe)**
 
 Password-locked file browser for every drive on this machine. Built to run inside [Pinokio](https://pinokio.computer).
 
@@ -10,7 +10,7 @@ Password-locked file browser for every drive on this machine. Built to run insid
 https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio
 ```
 
-Current version: **3.37.1** — see [Changelog](#changelog) below.
+Current version: **3.39.3** — see [Changelog](#changelog) below.
 
 ## Install in Pinokio (do this)
 
@@ -33,9 +33,9 @@ Change the port later with **Set port** or the in-app **Settings** page, then St
 
 ## Install without Pinokio
 
-Download **Drivebay-Setup-3.37.1.exe** from [GitHub Releases](https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/releases). You do not need Node.js, git, or Pinokio. The installer includes the server and the runtime that runs it, and it starts a production build.
+Download **Drivebay-Setup-3.39.3.exe** from [GitHub Releases](https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/releases). You do not need Node.js, git, or Pinokio. The installer includes the server and the runtime that runs it, and it starts a production build.
 
-Push a version tag such as `v3.37.1` to publish that file on the release. Pull requests also upload the installer as a build artifact. macOS and Linux archives, and the macOS disk image, are built the same way. See [Install on macOS or Linux](#install-on-macos-or-linux).
+Push a version tag such as `v3.39.3` to publish that file on the release. Pull requests also upload the installer as a build artifact. macOS and Linux archives, and the macOS disk image, are built the same way. See [Install on macOS or Linux](#install-on-macos-or-linux).
 
 The setup screens are:
 
@@ -121,12 +121,12 @@ Each release has an unsigned tarball per platform: `drivebay-server-darwin-arm64
 1. Download the tarball for this computer from [GitHub Releases](https://github.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/releases/latest).
 2. Unpack it: `mkdir drivebay && tar -xzf drivebay-server-*.tar.gz -C drivebay && cd drivebay`
 3. macOS only: the build is unsigned, so clear the download quarantine once: `xattr -dr com.apple.quarantine .`
-4. Run `bash unix/install.sh`. It asks for Tailscale, Tailscale + Local, or Regular mode, a port (8765), a username, and a password of at least 8 characters. Linux starts a systemd user service. macOS starts a LaunchAgent. Both start Drivebay at login. Without a login item it starts Drivebay in the background.
+4. Run `bash unix/install.sh`. It asks for Tailscale, Tailscale + Local, or Regular mode, a port (8765), a username, and a password of at least 8 characters. A first install starts Drivebay when you sign in (a LaunchAgent on macOS, a systemd user service on Linux, or a desktop autostart entry if a user systemd session is not available). Settings can later switch that to a boot service, or turn both off. Without a login item it starts Drivebay in the background.
 5. Open `http://127.0.0.1:<port>/settings` on this computer.
 
 To update, run `bash unix/install.sh` from a newer tarball. It keeps the account, port, and settings and ends with `Drivebay updated to <version>`. Stop with `~/.local/bin/drivebay --stop`.
 
-`bash ~/.local/share/drivebay/program/uninstall.sh` removes the program, the command, and the login item. It asks before deleting the account. `DRIVEBAY_UNINSTALL_KEEP_DATA=1` keeps the account. `DRIVEBAY_UNINSTALL_FORCE=1` deletes it without asking.
+`bash ~/.local/share/drivebay/program/uninstall.sh` removes the program, the command, the login item, and the boot service if one was installed. It asks before deleting the account. `DRIVEBAY_UNINSTALL_KEEP_DATA=1` keeps the account. `DRIVEBAY_UNINSTALL_FORCE=1` deletes it without asking.
 
 Signing and notarization stay off until `DRIVEBAY_CODESIGN_IDENTITY` and `DRIVEBAY_NOTARY_PROFILE` are set. `unix/sign-mac.sh` prints those steps and does not embed a key.
 
@@ -138,11 +138,15 @@ Settings can sign this machine into a Mesa and Moon account (Google or Apple). T
 
 The Android app can share folders you pick as a WebDAV drive on Tailscale or the local network. It is off until you turn it on. On Windows, the tray menu has **Connect my phone…**. Settings on this PC has the same form. See [docs/phone-as-drive.md](docs/phone-as-drive.md) for Windows, macOS, and Linux.
 
+## Remote desktop (optional)
+
+Settings on this PC can turn on remote desktop. It stays off until you do. A signed-in Drivebay client can then view and control this desktop in a browser view. The VNC hop stays on localhost and rides the existing Drivebay session over Tailscale or your own network. See [docs/remote-desktop.md](docs/remote-desktop.md).
+
 ## After it is running
 
 - Browse folders, preview images and text, upload, new folder, rename, delete.
 - Click **Lock** when you walk away.
-- Open **Settings** for password, port, version, and feature requests.
+- Open **Settings** for password, port, version, and feature requests. On Windows, Mac, and Linux, Settings also has sliders to start Drivebay when you sign in, or as a boot service.
 - Use **Update** in Pinokio if this repo changes.
 
 ## Safety
@@ -221,9 +225,17 @@ Pick Static to keep the same port every start, or Random to get a new port each 
 
 Save the port, then stop Drivebay and start it again. In Pinokio, stop it there and click Start. From the tray icon, restart the server. If you use Regular or Both, update the router forward to the new port.
 
+### Start Drivebay with this computer
+
+On the Windows, Mac, and Linux desktop apps, Settings has two sliders side by side: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it. These options are hidden in Pinokio and in the Android app.
+
+Start when I sign in does not need administrator permission. On Windows it starts the tray and server after you sign in. On a Mac it uses a LaunchAgent. On Linux it uses a systemd user service, or a desktop autostart entry if systemd is not available for your session.
+
+Start with the computer installs a boot service that starts even when no one is signed in. You will be asked for administrator permission once. On Windows this is a Windows service, on a Mac a LaunchDaemon that runs as your user, and on Linux a systemd system unit that runs as your user. The service uses the same config, keys, and data folder as your existing install. The launcher and tray attach to that server instead of starting a second copy. Mapped drive letters and Finder or desktop mounts only appear after you sign in. See [docs/desktop-startup.md](docs/desktop-startup.md).
+
 ### Update Drivebay and uninstall
 
-To update from this PC, use Update when the page says Update available, or run the install command again. Drivebay checks the latest GitHub release at most once every 12 hours, and Settings has Check for updates. On Windows, Update downloads the installer and runs it silently, then restarts the server. On macOS and Linux, Update downloads the tarball, replaces the program files, and restarts the service. The account, password, mode, and settings stay. A saved port outside 42000-42999 stays. A saved port in that range moves to 8765, or the next free port outside that range. Setup prints the new address and updates the firewall rule and the shortcut. It does not ask for a port, username, password, or Tailscale. The last line is Drivebay updated to 3.37.1. A version below the published minimum must update. If the check cannot reach GitHub, Drivebay keeps running.
+To update from this PC, use Update when the page says Update available, or run the install command again. Drivebay checks the latest GitHub release at most once every 12 hours, and Settings has Check for updates. On Windows, Update downloads the installer and runs it silently, then restarts the server. On macOS and Linux, Update downloads the tarball, replaces the program files, and restarts the service. The account, password, mode, and settings stay. A saved port outside 42000-42999 stays. A saved port in that range moves to 8765, or the next free port outside that range. Setup prints the new address and updates the firewall rule and the shortcut. It does not ask for a port, username, password, or Tailscale. The last line is Drivebay updated to 3.39.3. A version below the published minimum must update. If the check cannot reach GitHub, Drivebay keeps running.
 
 Paste this in PowerShell:
 
@@ -231,7 +243,7 @@ Paste this in PowerShell:
 irm https://raw.githubusercontent.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/main/install.ps1 | iex
 ```
 
-The .exe installer updates the same way when you run it again, including a silent update. The finish page says Drivebay updated to 3.37.1. In Pinokio, use Update.
+The .exe installer updates the same way when you run it again, including a silent update. The finish page says Drivebay updated to 3.39.3. In Pinokio, use Update.
 
 To uninstall, paste this in PowerShell:
 
@@ -239,7 +251,7 @@ To uninstall, paste this in PowerShell:
 irm https://raw.githubusercontent.com/Mesa-and-Moon-Studios-LLC/drivebay-pinokio/main/uninstall.ps1 | iex
 ```
 
-Uninstall stops Drivebay, removes shortcuts and the startup entry, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.
+Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the boot service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.
 
 ### Reset a forgotten password
 
@@ -320,6 +332,46 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ## Changelog
 
+### 3.39.3 (not released)
+
+Editions licensing merged. A license can be linked to the signed-in Mesa and Moon account so it follows you to your other devices. Desktop 3.39.3, Android 3.39.3 (versionCode 33900). Sign in with Apple was already available.
+
+### 3.38.18 (not released)
+
+Android 3.38.18 (versionCode 33818). The explorer's action bar says Move instead of Cut. Moving between machines verifies the copy before removing the original. The paste box goes away after a paste finishes or is cancelled.
+
+### 3.38.17 (not released)
+
+Android 3.38.17 (versionCode 33817). Open my devices uses Close instead of Cancel, as do other info-only dialogs. Forget and Remote access sit side by side under the full-width Open drives button.
+
+### 3.38.16 (not released)
+
+Invited people can join from desktop and Android, hosts publish the member-visible machine directory on heartbeat, and the app reports version 3.38.16. The live license cap stays documented until licenses are uid-linked.
+
+### 3.38.15 (not released)
+Invited users can join a network with their Google or Apple account, a separate user join password, and an approval on a trusted admin device. They start with a read-only Shared folder and their own private folder. The owner grants anything else, and can revoke access at any time.
+
+### 3.38.14 (not released)
+- On the Windows, Mac, and Linux desktop apps, Settings has two sliders: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. The sliders are hidden in Pinokio and in the Android app. The boot service starts even when no one is signed in, uses your existing data folder, and the launcher and tray attach instead of starting a second server. Mapped drive letters and Finder or desktop mounts only appear after you sign in.
+
+### 3.38.1
+- The remote-access banner is now titled "Unprotected port forward on — reachable from the internet, outside Tailscale," with the mode, time left, and an Off now button. The description says the open port uses plain HTTP, so traffic is not encrypted, and that opening files still takes a signed-in account, a paired device, or an API token. Mesa and Moon cannot see your transfers or your devices.
+- Signed-in phones and other devices can see that banner in the web UI. WebDAV and pairing stay closed to the public internet while the toggle is off, even if direct internet sharing is on.
+- Android 3.38.1 (versionCode 33801). The Windows installer, the macOS disk image, and the Linux archive report 3.38.1.
+
+### 3.38.0
+- The machine list is encrypted on your devices before it reaches Mesa and Moon. You set a recovery passphrase at first setup, can save a passkey, and get a one-time recovery key. Mesa and Moon cannot recover the list if those are lost. Your files stay on your devices.
+- From a signed-in, Tailscale-paired phone or computer, turn a computer's regular internet access on or off with a time limit and read-only or read-and-write. A banner with a countdown shows on both devices.
+- Android 3.38.0 (versionCode 33800) uses a real device keypair and keeps the private key on the phone. The Windows installer, the macOS disk image, and the Linux archive report 3.38.0.
+
+### 3.37.2
+- Google and Apple sign-in go through an https page on the Firebase project's own domain (`https://<authDomain>/drivebay-signin.html`), which runs Firebase's handler at `/__/auth/handler`. Android no longer sends Google a `drivebay://` return address (Google answered Error 400 invalid_request), and the Mac no longer gives Apple a plain http return address. The page hands the session back to the Android app or to Settings on this computer only. Email sign-in is unchanged.
+- The file browser has a menu bar with File, Edit, View and Organize dropdowns. The main bar and the menu bar stay pinned at the top on phones and computers. Only the file list scrolls.
+- Long press a file or folder on a phone, or right-click it on a computer, for Open, Select, Cut, Copy, Paste, Rename, Delete (it asks first) and Send to. Ctrl or Cmd click selects more than one. Ctrl X, Ctrl C and Ctrl V work too.
+- After Cut or Copy, a paste bar stays under the menu bar while you open other folders. It shows what is waiting, such as 2 items cut, with Paste here and Cancel. It goes away after you paste or cancel. Paste never overwrites: a name that is taken gets " (copy)". Cut follows the rename and move switches in Settings. Copy follows the upload switches.
+- Send to opens the Android share sheet in the app, the system share sheet in browsers that have one, and otherwise downloads the file.
+- Android 3.37.2 (versionCode 33702). The Windows installer, the macOS disk image, and the Linux archive report 3.37.2.
+
 ### 3.37.1
 - Settings can sign in with email and a password, next to Google and Apple. Create account, sign in, sign out, and the password reset email use the same Firebase account. The password is not stored on the machine. An email that already belongs to Google or Apple stays that one account, and Drivebay asks you to use that button.
 - A mounted machine or phone is named from that computer's display name. A second machine with the same name gets a short number. Windows still uses a drive letter for `net use`, and Drivebay does not show that letter. Explorer shows the computer name. macOS and Linux use that name as the volume or folder name.
@@ -328,7 +380,7 @@ A blank constant leaves that choice out of the menu. With every constant blank, 
 
 ### 3.37.0
 - Optional Mesa and Moon sign-in from Settings (Google and Apple). Drivebay still works with nobody signed in. The cloud stores connection info only. Your files never touch Mesa and Moon servers.
-- Settings shows My machines. Each other machine mounts as its own network drive. Shared folders start empty, and WebDAV on `/dav/` only exposes the folders you chose. Opening a machine needs a 6-digit code or an approval on that machine.
+- Settings shows My devices. Each other machine mounts as its own network drive. Shared folders start empty, and WebDAV on `/dav/` only exposes the folders you chose. Opening a machine needs a 6-digit code or an approval on that machine.
 - Android 3.37.0 (versionCode 33700) has the same sign-in, hidden switch, and shared-folder access. The phone lists a PC's folders in the app.
 - The Windows installer and the server report 3.37.0. `/api/health` returns `version` 3.37.0.
 

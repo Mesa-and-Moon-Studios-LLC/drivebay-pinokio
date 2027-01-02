@@ -143,11 +143,28 @@ export const howToSections = [
     ],
   },
   {
+    title: "Start Drivebay with this computer",
+    blocks: [
+      {
+        kind: "p",
+        text: "On the Windows, Mac, and Linux desktop apps, Settings has two sliders side by side: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. Both can be off, and then Drivebay only starts when you open it. These options are hidden in Pinokio and in the Android app.",
+      },
+      {
+        kind: "p",
+        text: "Start when I sign in does not need administrator permission. On Windows it starts the tray and server after you sign in. On a Mac it uses a LaunchAgent. On Linux it uses a systemd user service, or a desktop autostart entry if systemd is not available for your session.",
+      },
+      {
+        kind: "p",
+        text: "Start with the computer installs a boot service that starts even when no one is signed in. You will be asked for administrator permission once. On Windows this is a Windows service, on a Mac a LaunchDaemon that runs as your user, and on Linux a systemd system unit that runs as your user. The service uses the same config, keys, and data folder as your existing install. The launcher and tray attach to that server instead of starting a second copy. Mapped drive letters and Finder or desktop mounts only appear after you sign in.",
+      },
+    ],
+  },
+  {
     title: "Update Drivebay and uninstall",
     blocks: [
       {
         kind: "p",
-        text: "To update from this PC, use Update when the page says Update available, or run the install command again. Drivebay checks the latest GitHub release at most once every 12 hours, and Settings has Check for updates. On Windows, Update downloads the installer and runs it silently, then restarts the server. On macOS and Linux, Update downloads the tarball, replaces the program files, and restarts the service. The account, password, mode, and settings stay. A saved port outside 42000-42999 stays. A saved port in that range moves to 8765, or the next free port outside that range. Setup prints the new address and updates the firewall rule and the shortcut. It does not ask for a port, username, password, or Tailscale. The last line is Drivebay updated to 3.37.1. A version below the published minimum must update. If the check cannot reach GitHub, Drivebay keeps running.",
+        text: "To update from this PC, use Update when the page says Update available, or run the install command again. Drivebay checks the latest GitHub release at most once every 12 hours, and Settings has Check for updates. On Windows, Update downloads the installer and runs it silently, then restarts the server. On macOS and Linux, Update downloads the tarball, replaces the program files, and restarts the service. The account, password, mode, and settings stay. A saved port outside 42000-42999 stays. A saved port in that range moves to 8765, or the next free port outside that range. Setup prints the new address and updates the firewall rule and the shortcut. It does not ask for a port, username, password, or Tailscale. The last line is Drivebay updated to 3.39.3. A version below the published minimum must update. If the check cannot reach GitHub, Drivebay keeps running.",
       },
       {
         kind: "p",
@@ -159,7 +176,7 @@ export const howToSections = [
       },
       {
         kind: "p",
-        text: "The .exe installer updates the same way when you run it again, including a silent update. The finish page says Drivebay updated to 3.37.1. In Pinokio, use Update.",
+        text: "The .exe installer updates the same way when you run it again, including a silent update. The finish page says Drivebay updated to 3.39.3. In Pinokio, use Update.",
       },
       {
         kind: "p",
@@ -171,7 +188,7 @@ export const howToSections = [
       },
       {
         kind: "p",
-        text: "Uninstall stops Drivebay, removes shortcuts and the startup entry, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.",
+        text: "Uninstall stops Drivebay, removes shortcuts, the login startup entry, and the boot service if one was installed, and deletes the program files. It asks before deleting the saved password and settings. Type YES to delete them. Set DRIVEBAY_UNINSTALL_KEEP_DATA=1 to keep them, or DRIVEBAY_UNINSTALL_FORCE=1 to delete them without asking. The last line is Drivebay is uninstalled. If a Pinokio copy is still running, uninstall says so and leaves that copy running.",
       },
     ],
   },

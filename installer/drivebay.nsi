@@ -7,10 +7,10 @@
 !include "WinMessages.nsh"
 
 !ifndef VERSION
-  !define VERSION "3.37.1"
+  !define VERSION "3.40.9"
 !endif
 !ifndef VERSION4
-  !define VERSION4 "3.37.1.0"
+  !define VERSION4 "3.40.9.0"
 !endif
 
 Name "Drivebay ${VERSION}"
@@ -152,7 +152,11 @@ Function SuggestFreePort
       ${EndIf}
     ${EndIf}
   suggest_scan:
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -Command "$$found=0; for ($$n=0; $$n -le 128; $$n++) { $$cand=8765+$$n; if ($$cand -ge 42000 -and $$cand -le 42999) { continue }; if ($$cand -gt 65535) { break }; $$busy=$$false; try { $$c=New-Object System.Net.Sockets.TcpClient; $$a=$$c.BeginConnect([System.Net.IPAddress]::Loopback,$$cand,$$null,$$null); if ($$a.AsyncWaitHandle.WaitOne(200,$$false)) { try { $$c.EndConnect($$a); if ($$c.Connected) { $$busy=$$true } } catch {} }; $$c.Close() } catch {}; if (-not $$busy) { try { $$l=New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Any,$$cand); $$l.Start(); $$l.Stop() } catch { $$busy=$$true } }; if (-not $$busy) { $$found=$$cand; break } }; if ($$found -lt 1024) { for ($$n=0; $$n -le 128; $$n++) { $$cand=18080+$$n; $$busy=$$false; try { $$c=New-Object System.Net.Sockets.TcpClient; $$a=$$c.BeginConnect([System.Net.IPAddress]::Loopback,$$cand,$$null,$$null); if ($$a.AsyncWaitHandle.WaitOne(200,$$false)) { try { $$c.EndConnect($$a); if ($$c.Connected) { $$busy=$$true } } catch {} }; $$c.Close() } catch {}; if (-not $$busy) { try { $$l=New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Any,$$cand); $$l.Start(); $$l.Stop() } catch { $$busy=$$true } }; if (-not $$busy) { $$found=$$cand; break } } }; if ($$found -lt 1024) { $$found=8765 }; $$utf8=New-Object System.Text.UTF8Encoding $$false; [System.IO.File]::WriteAllText((Join-Path $$env:TEMP drivebay-suggested-port.txt), ([string]$$found), $$utf8); exit 0"'
+  ; Logic lives in windows\suggest-port.ps1: NSIS cuts an inline command at 1024 characters.
+  InitPluginsDir
+  Delete "$TEMP\drivebay-suggested-port.txt"
+  File "/oname=$PLUGINSDIR\suggest-port.ps1" "windows\suggest-port.ps1"
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\suggest-port.ps1"'
   Pop $0
   Pop $1
   IfFileExists "$TEMP\drivebay-suggested-port.txt" 0 suggest_done
@@ -170,7 +174,11 @@ FunctionEnd
 Function DetectUpdate
   ; Exit 2 tailscale, 4 both, 3 regular, 0 no install. Writes the saved port when found.
   ; No nested quotes: NSIS single quotes would end the command.
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -Command "$$root=Join-Path $$env:LOCALAPPDATA Drivebay; $$cfg=Join-Path $$root config.json; $$code=0; $$portText=$$null; if (Test-Path -LiteralPath $$cfg) { try { $$j=Get-Content -LiteralPath $$cfg -Raw | ConvertFrom-Json; $$m=[string]$$j.mode; $$portNum=0; $$ok=[int]::TryParse([string]$$j.port,[ref]$$portNum); if ($$ok -and $$portNum -ge 1024 -and $$portNum -le 65535) { if ($$m.StartsWith([string][char]116)) { $$code=2; $$portText=[string]$$portNum } elseif ($$m.StartsWith([string][char]98)) { $$code=4; $$portText=[string]$$portNum } elseif ($$m.StartsWith([string][char]114)) { $$code=3; $$portText=[string]$$portNum } } } catch {} }; if ($$code -eq 0) { $$f=Join-Path $$root drivebay.port; $$a=Join-Path $$root pending-account.json; $$d=Join-Path $$root data; $$s=Join-Path $$root auth.secret; if ((Test-Path -LiteralPath $$f) -and ((Test-Path -LiteralPath $$a) -or (Test-Path -LiteralPath $$d) -or (Test-Path -LiteralPath $$s))) { $$rawPort=[System.IO.File]::ReadAllText($$f).Trim(); $$portNum=0; $$ok=[int]::TryParse($$rawPort,[ref]$$portNum); if ($$ok -and $$portNum -ge 1024 -and $$portNum -le 65535) { $$code=3; $$portText=[string]$$portNum } } }; if ($$portText) { $$utf8=New-Object System.Text.UTF8Encoding $$false; [System.IO.File]::WriteAllText((Join-Path $$env:TEMP drivebay-update-port.txt), $$portText, $$utf8) }; exit $$code"'
+  ; The logic lives in windows\detect-update.ps1. An inline command here is cut at 1024 characters by NSIS.
+  InitPluginsDir
+  Delete "$TEMP\drivebay-update-port.txt"
+  File "/oname=$PLUGINSDIR\detect-update.ps1" "windows\detect-update.ps1"
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\detect-update.ps1"'
   Pop $0
   Pop $1
   ${If} $0 == "2"
@@ -302,7 +310,11 @@ Function CollectRouterAddresses
   StrCpy $LocalIp ""
   StrCpy $PublicIp ""
   ; Writes local IP, newline, public IP. No nested quotes.
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -Command "$$local=$$null; $$best=$$null; $$public=$$null; try { $$nics=[System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces(); foreach ($$nic in $$nics) { if ($$nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }; foreach ($$addr in $$nic.GetIPProperties().UnicastAddresses) { if ($$addr.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }; $$ip=$$addr.Address.ToString(); $$loop=-join @([char]49,[char]50,[char]55,[char]46,[char]48,[char]46,[char]48,[char]46,[char]49); $$apipa=-join @([char]49,[char]54,[char]57,[char]46,[char]50,[char]53,[char]52,[char]46); if ($$ip -eq $$loop -or $$ip.StartsWith($$apipa)) { continue }; if (-not $$best) { $$best=$$ip }; $$p192=-join @([char]49,[char]57,[char]50,[char]46,[char]49,[char]54,[char]56,[char]46); $$p10=-join @([char]49,[char]48,[char]46); if ($$ip.StartsWith($$p192) -or $$ip.StartsWith($$p10)) { $$local=$$ip } } } } catch {}; if (-not $$local) { $$local=$$best }; try { $$url=-join @([char]104,[char]116,[char]116,[char]112,[char]115,[char]58,[char]47,[char]47,[char]97,[char]112,[char]105,[char]46,[char]105,[char]112,[char]105,[char]102,[char]121,[char]46,[char]111,[char]114,[char]103); $$r=Invoke-WebRequest -UseBasicParsing -Uri $$url -TimeoutSec 3; $$text=([string]$$r.Content).Trim(); $$parts=$$text.Split([char]46); $$okIp=($$parts.Count -eq 4); foreach ($$part in $$parts) { $$n=0; if (-not [int]::TryParse($$part,[ref]$$n) -or $$n -lt 0 -or $$n -gt 255) { $$okIp=$$false } }; if ($$okIp) { $$public=$$text } } catch {}; $$utf8=New-Object System.Text.UTF8Encoding $$false; $$body=[string]$$local + [char]10 + [string]$$public; [System.IO.File]::WriteAllText((Join-Path $$env:TEMP drivebay-router-ip.txt), $$body, $$utf8); exit 0"'
+  ; Logic lives in windows\router-addresses.ps1: NSIS cuts an inline command at 1024 characters.
+  InitPluginsDir
+  Delete "$TEMP\drivebay-router-ip.txt"
+  File "/oname=$PLUGINSDIR\router-addresses.ps1" "windows\router-addresses.ps1"
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\router-addresses.ps1"'
   Pop $0
   Pop $1
   IfFileExists "$TEMP\drivebay-router-ip.txt" 0 router_ip_done
@@ -641,7 +653,7 @@ Section "Install"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ${If} $Update == "1"
-    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -Command "$$root=Join-Path $$env:LOCALAPPDATA Drivebay; $$cfg=Join-Path $$root config.json; if (Test-Path -LiteralPath $$cfg) { $$j=Get-Content -LiteralPath $$cfg -Raw | ConvertFrom-Json; $$j.version=[string]${VERSION}; $$utf8=New-Object System.Text.UTF8Encoding $$false; [System.IO.File]::WriteAllText($$cfg, ($$j | ConvertTo-Json -Compress), $$utf8) }"'
+    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows\set-config-version.ps1" -Version "${VERSION}"'
     Pop $0
     nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows\migrate-listen-port.ps1"'
     Pop $0
@@ -697,7 +709,7 @@ Section "Install"
     ${If} $SetupError == ""
       StrCpy $SetupError "No error text was returned (exit $0)."
     ${EndIf}
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay is installed, but the password file could not be saved.$\r$\n$\r$\n$SetupError$\r$\n$\r$\nSet the username and password in the browser the first time you open Drivebay. The same text is in the install log."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay is installed, but the password file could not be saved.$\r$\n$\r$\n$SetupError$\r$\n$\r$\nSet the username and password in the browser the first time you open Drivebay. The same text is in the install log." /SD IDOK
   ${EndIf}
 
   update_files_done:
@@ -759,7 +771,7 @@ Section "Install"
     ${If} $0 == "0"
       DetailPrint "Drivebay updated to ${VERSION}"
     ${Else}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay did not answer on port $Port. The program on that port is not this Drivebay server, so the update did not finish."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Drivebay did not answer on port $Port. The program on that port is not this Drivebay server, so the update did not finish." /SD IDOK
     ${EndIf}
   ${EndIf}
 SectionEnd
@@ -779,6 +791,9 @@ Function un.DataPageLeave
 FunctionEnd
 
 Section "Uninstall"
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\windows\set-startup.ps1" -Mode off -Uninstall'
+  Pop $0
+  DetailPrint "Startup service removal $0"
   nsExec::ExecToLog '"$INSTDIR\DrivebayTray.exe" --quit'
   Pop $0
   DetailPrint "Tray quit exit $0"

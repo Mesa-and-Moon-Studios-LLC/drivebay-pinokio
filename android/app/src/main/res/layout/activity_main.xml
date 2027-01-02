@@ -120,138 +120,14 @@
                     android:text="@string/app_settings_note"
                     android:textColor="#94A3B8"
                     android:textSize="14sp" />
-
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/url_help"
-                    android:textColor="#94A3B8"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="20dp"
-                    android:text="@string/server_name_label"
-                    android:textColor="#CBD5E1"
-                    android:textSize="12sp" />
-
-                <EditText
-                    android:id="@+id/serverNameInput"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:background="#1E2533"
-                    android:hint="@string/server_name_hint"
-                    android:importantForAutofill="no"
-                    android:inputType="text"
-                    android:padding="14dp"
-                    android:textColor="#E8EEF7"
-                    android:textColorHint="#64748B"
-                    android:textSize="15sp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="@string/url_label"
-                    android:textColor="#CBD5E1"
-                    android:textSize="12sp" />
-
-                <EditText
-                    android:id="@+id/urlInput"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:background="#1E2533"
-                    android:hint="@string/server_url_hint"
-                    android:importantForAutofill="no"
-                    android:inputType="textUri"
-                    android:padding="14dp"
-                    android:textColor="#E8EEF7"
-                    android:textColorHint="#64748B"
-                    android:textSize="15sp" />
-
-                <CheckBox
-                    android:id="@+id/rememberLogin"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:buttonTint="#7DD3FC"
-                    android:checked="true"
-                    android:text="@string/remember_login"
-                    android:textColor="#CBD5E1" />
-
-                <CheckBox
-                    android:id="@+id/wifiOnlyLarge"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:buttonTint="#7DD3FC"
-                    android:text="@string/wifi_only_large"
-                    android:textColor="#CBD5E1" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/connectBtn"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="@string/save_connect" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/downloadsBtn"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/downloads"
-                    android:textColor="#E8EEF7" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/checkUpdatesBtn"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/check_for_updates"
-                    android:textColor="#E8EEF7" />
-
-                <TextView
-                    android:id="@+id/serversLabel"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="20dp"
-                    android:text="@string/servers_label"
-                    android:textColor="#CBD5E1"
-                    android:textSize="12sp"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/serversHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/servers_hint"
-                    android:textColor="#64748B"
-                    android:textSize="12sp"
-                    android:visibility="gone" />
-
-                <LinearLayout
-                    android:id="@+id/serversList"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
+                    android:layout_marginTop="28dp"
                     android:text="@string/mesa_section"
                     android:textColor="#E8EEF7"
                     android:textSize="18sp"
                     android:textStyle="bold" />
-
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -259,7 +135,6 @@
                     android:text="@string/mesa_help"
                     android:textColor="#94A3B8"
                     android:textSize="13sp" />
-
                 <TextView
                     android:id="@+id/mesaStatus"
                     android:layout_width="match_parent"
@@ -306,7 +181,30 @@
                     android:textAllCaps="false"
                     android:textColor="#E8EEF7"
                     android:visibility="gone" />
-
+                <CheckBox
+                    android:id="@+id/rememberLogin"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:buttonTint="#7DD3FC"
+                    android:checked="true"
+                    android:text="@string/remember_login"
+                    android:textColor="#CBD5E1" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:text="@string/section_my_machines"
+                    android:textColor="#E8EEF7"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/section_my_machines_help"
+                    android:textColor="#94A3B8"
+                    android:textSize="13sp" />
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/mesaMachines"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
@@ -314,6 +212,25 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="@string/mesa_machines"
+                    android:textAllCaps="false"
+                    android:textColor="#E8EEF7" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/nearbyBtn"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Nearby"
+                    android:textAllCaps="false"
+                    android:textColor="#E8EEF7" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/editionButton"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/edition_button"
                     android:textAllCaps="false"
                     android:textColor="#E8EEF7" />
 
@@ -325,16 +242,14 @@
                     android:buttonTint="#7DD3FC"
                     android:text="@string/mesa_hidden"
                     android:textColor="#CBD5E1" />
-
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
+                    android:layout_marginTop="28dp"
                     android:text="@string/phone_share_section"
                     android:textColor="#E8EEF7"
                     android:textSize="18sp"
                     android:textStyle="bold" />
-
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -342,7 +257,6 @@
                     android:text="@string/phone_share_help"
                     android:textColor="#94A3B8"
                     android:textSize="13sp" />
-
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/ownerPasswordBtn"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
@@ -368,8 +282,174 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:text="@string/section_updates"
+                    android:textColor="#E8EEF7"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/section_updates_help"
+                    android:textColor="#94A3B8"
+                    android:textSize="13sp" />
+                <CheckBox
+                    android:id="@+id/wifiOnlyLarge"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:buttonTint="#7DD3FC"
+                    android:text="@string/wifi_only_large"
+                    android:textColor="#CBD5E1" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/downloadsBtn"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/downloads"
+                    android:textColor="#E8EEF7" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/checkUpdatesBtn"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/check_for_updates"
+                    android:textColor="#E8EEF7" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/advancedToggle"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:text="@string/add_by_address"
+                    android:textAllCaps="false"
+                    android:textColor="#E8EEF7" />
+                <LinearLayout
+                    android:id="@+id/advancedBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="@string/section_connection"
+                    android:textColor="#E8EEF7"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/url_help"
+                    android:textColor="#94A3B8"
+                    android:textSize="14sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="@string/server_name_label"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/serverNameInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="#1E2533"
+                    android:hint="@string/server_name_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:padding="14dp"
+                    android:textColor="#E8EEF7"
+                    android:textColorHint="#64748B"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/url_label"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/urlInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="#1E2533"
+                    android:hint="@string/server_url_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri"
+                    android:padding="14dp"
+                    android:textColor="#E8EEF7"
+                    android:textColorHint="#64748B"
+                    android:textSize="15sp" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/connectBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/save_connect" />
+                <TextView
+                    android:id="@+id/serversLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="@string/servers_label"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/serversHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/servers_hint"
+                    android:textColor="#64748B"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/serversList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/appVersionText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:layout_marginBottom="8dp"
+                    android:gravity="center_horizontal"
+                    android:textColor="#64748B"
+                    android:textSize="12sp" />
+
             </LinearLayout>
         </ScrollView>
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/desktopFab"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_margin="16dp"
+            android:contentDescription="@string/remote_desktop"
+            android:src="@android:drawable/ic_menu_view"
+            android:visibility="gone" />
 
         <com.google.android.material.floatingactionbutton.FloatingActionButton
             android:id="@+id/settingsFab"

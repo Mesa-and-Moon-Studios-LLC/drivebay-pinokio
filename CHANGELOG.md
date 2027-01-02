@@ -2,6 +2,119 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.40.9 (not released)
+
+- Optional remote desktop, off by default, ported onto 3.40.8 so the 3.40 Nearby work stays. Turn it on in Settings on this PC. Viewers use the existing Drivebay sign-in and a 60-second one-time token. The browser viewer is at /remote. The Android app shows Desktop only while the PC has remote desktop on.
+- On Windows, when Drivebay runs as the LocalSystem service, screen capture and input go through the tray app in the signed-in session. The tray helper listens on 127.0.0.1 only and requires a local secret. A failed Windows capture is not replaced with the placeholder frame.
+- Desktop 3.40.9. Android 3.40.9 (versionCode 34010), so it installs over both 3.39.4 (34009) and 3.40.8 (34008).
+
+## 3.40.2 (not released)
+
+- Android 3.40.2 (versionCode 34002). When the host phone denies a join request (from the notification's Deny or from My devices), the phone that asked now stops waiting. Before, the joining phone kept showing "Waiting for a trusted device ... tap Approve" until it timed out. The host phone now remembers a denied request for about 10 minutes (saved with its join requests, across restarts), and the joining phone's poll gets "403 <host name> denied this request." The waiting box closes and a message says the request was denied.
+- The joining phone also stops waiting when the poll says the request is gone (409, missing: true), which is what a computer host answers after Deny, or after a request expires or is removed. It shows "That request expired or was removed. Ask again." This applies to joining from My devices, invited-user joins, assigned-machine auto joins, and Nearby joins over Bluetooth.
+- A denied request can no longer be approved afterwards. Asking again sends a new request, which waits for approval as usual.
+
+## 3.40.1 (not released)
+
+- Android 3.40.1 (versionCode 34001). Phone rows in My devices now show "Open drives" and "Forget" after a phone-to-phone join or reciprocal full grant, matching desktop rows every time the list is opened (and refreshing immediately when a join completes). Fixed a check in `hasOpenGrant` that previously returned false for all phone-type devices.
+- When joining a host that already trusts this phone (`granted: true`), Drivebay now shows a brief "Connecting…" dialog and opens drives right away instead of flashing the "Waiting for a trusted device ... tap Approve" message. That approval-wait message now appears only when `granted: false`.
+- Added "Remove access" on My devices rows for any device that holds inbound access to this phone, plus a "Has access to this phone" section for paired devices not in the account machine list. Removing access revokes the device's pair/token on this phone and notifies the peer via `/api/link/forget` (which now accepts a matching pair token, matching outbound link token, or Ed25519-signed forget request) so both sides drop trust and the next Join triggers the approval notification (Deny, Approve, Review) again.
+
+## 3.40.0 (not released)
+
+- Nearby (AirDrop-style). A new Nearby button in Settings finds Drivebay phones next to you over Bluetooth LE, with no Wi-Fi or internet. Both phones advertise and scan the Drivebay service. They exchange a hello (machine id, name, device key, a fresh X25519 key), derive one session key, and seal every later message with AES-256-GCM.
+- Nearby Join sends the same join request as before: the join-password proof and the device-key signature, plus a device-key signature bound to this Bluetooth link. On an Android host the request is stored by the existing phone join code, so the usual "<device> is trying to join your network." notification with Deny, Approve, Review appears. The joiner polls over Bluetooth and gets the token sealed with the session key, plus the host's signature.
+- Nearby Send file: Android to Android uses Google Nearby Connections after the Bluetooth handshake. To an Android phone on the same Wi-Fi or hotspot it uses the existing LAN WebDAV upload when this device has that phone's token. Otherwise it falls back to encrypted Bluetooth chunks, with a warning above 4 MB and a 25 MB limit. The receiving Android phone gets a notification "<device> wants to send <file>" with Decline and Accept. Received files go to Downloads/Drivebay.
+- Permissions: BLUETOOTH_SCAN/ADVERTISE/CONNECT (Android 12+), NEARBY_WIFI_DEVICES (13+), location on Android 11 and older. The mesa-firebase.json assets file is included.
+- iOS viewer app: a Nearby screen with the same Bluetooth handshake and join, approval in the app, MultipeerConnectivity for iPhone to iPhone, LAN WebDAV to an Android phone, and Bluetooth fallback. Received files go to Files, On My iPhone, Drivebay, Nearby.
+
+## 3.39.3 (not released)
+
+- Phone hosts now keep join requests. When one phone asks to join another phone, the request is saved on the host phone (10 minutes, like a computer) and listed under My devices, Join requests, with Approve and Deny. Approving issues the full-access token that the joining phone collects by polling. While a saved request waits, polling says "not approved yet" instead of "That approval request is gone." A newer request from the same device replaces its earlier waiting one. Requests survive the phone share restarting.
+- A phone can now ask to join another phone from My devices (the old "Join this phone from that phone" block is removed). The join password proof is still required, and the device key is checked when the host phone knows the joiner's registered key. A joiner that a trusted computer already approved still joins through the sponsored path without a second approval.
+- Join-request notification. When a new join request arrives, the phone shows a notification in the notification shade: "<device name> is trying to join your network." with Deny, Approve, and Review, in that order. Deny and Approve act from the notification without opening the app, then the notification shows the result. Review opens My devices, where the Join requests are at the top. Android 13+ uses the existing notification permission, and there is a "Join requests" notification channel. No pop-up dialog.
+- Windows tray: the tray checks this computer's own join requests and shows a Windows notification with the same text and Deny, Approve, Review buttons. Deny and Approve answer from the notification; Review opens Settings. The tray uses loopback-only endpoints `/api/link/tray/pending`, `/api/link/tray/approve`, and `/api/link/tray/deny`. Approve does the same as the Settings Approve button.
+
+## 3.39.2 (not released)
+
+- Invited people can now be given access on more than one of your machines. Default: a person's device is trusted only on the machine that approved it. In Settings, My devices, People, each person has "Machines this person can use": the approving machine shows as locked, and you can tick other machines to trust that person there too, with the same folders (Shared read-only, their own folder, anything you granted), and untick to take it away. Android has the same under People, "Machines this person can use".
+- An assigned machine accepts the person's device without a second approval, but only when the cloud says that machine is assigned, the person is active, the device was already approved on some machine, and the device key matches the key registered with the account. It is always the user role. Unassigning, removing the person, revoking the device, or a changed device key ends access on that machine's next request. If the cloud cannot be reached nothing changes. Machines that are not assigned keep asking for a human approval, as before.
+- Folder grants can be for all machines the person can use (`*`) or for one machine (the Grant folder row has a machine picker; the list shows which machine each folder is on).
+- The invited person's own desktop and Android app list the assigned machines by their display name and connect to them on their own once their device has been approved somewhere.
+- Server (`members.php`): new `drivebay_member_machines` table (created automatically) and owner-only actions `set-member-machines`, `note-machine-approved`, `note-machine-forgotten`; each person's `machines` list comes back from `list`, from the host lookup and to the person.
+- Main device (Settings, My devices, People; Android: People, "Change main device"). One computer holds the Shared folder and each person's private folder. It is never a phone, and the server refuses a phone, a person's device, or a machine that is not yours. The first computer to send an invite becomes the main device; until one is chosen the cloud offers a default (the computer that approved the first person, else the first computer). People you invite are trusted on the main device by default (their device still needs one approval first); every other machine is an opt-in assignment.
+- Per-machine Shared and private folder switches. Each machine a person can use (the main device included) has "Shared folder" and "Their private folder" switches. Off hides the folder on that machine only and deletes nothing; both default on. Stored as machine-specific grant rows with access "none" and enforced by each host.
+- Changing the main device, on the new computer: "Move folders here" copies the Shared folder and every private folder from the old main device over the admin link, checks every file's size and SHA-256, switches the main device, and only then asks the old device to delete its copy (it refuses if anything there changed after the check). Any failure before the switch leaves the old copy untouched and the old main device in place; a retry resumes. "Start with empty folders" creates empty Shared and private folders on the new computer and switches, leaving the old folders where they are.
+- Only the owner's phones and invited people's devices are never offered as machines; the person's devices appear as read-only "Their devices".
+- Hosts also refresh a hand-approved person's folders (including the per-machine switches) from the cloud every ~15 seconds on requests, so changes reach the approving machine without a new join.
+- Desktop and Android 3.39.2 (versionCode 33902).
+
+## 3.39.1 (not released)
+
+- Android 3.39.1 (versionCode 33901). Fix: tapping Request to join on an invitation failed with "device key invalid". The phone looked for its device public key in a vault entry nothing ever wrote, so it sent a blank key to the member directory (and to the owner's machine). It now sends the phone's real key, creating it if needed.
+- The My devices note "No join password is set yet" is reworded. It is about your own login, not the login that invited you.
+- Server (deployed): the members API now refuses inviting your own account, never treats an owner as a member of their own network, and a missing device key now says "This device did not send a device key. Update DriveBay, sign in again, and retry."
+- Desktop: a join that has no registered public key stops with a clear message. Desktop stays 3.39.0.
+
+## 3.39.0 (not released)
+
+- Editions licensing is merged into this branch (Free, Pro, Elite, Enterprise; signed license keys, purchase codes, seat receipts, offline Enterprise files). Remote access, public access and shared-folder counts follow the edition. Nothing else changes for Free users.
+- Licenses can now follow the signed-in Mesa and Moon account (Firebase uid). Sign in, enter a purchase code or key once and choose to link it, and every other device you sign in on picks the license up by itself, with no code to type. Linking only happens when the person presents the code or key; Drivebay never guesses a license from an email address. Unlink releases it so it can move to another account. Offline Enterprise files are not linked.
+- The invited-user and device caps (Pro 3, Elite 15, Enterprise 25+) now count a linked account's devices against its linked license. Accounts with no linked license stay unlimited, exactly as before. Owner and lifetime codes stay unlimited.
+- Desktop: Settings, Edition and license shows Link to my account, This account's licenses and Unlink, and restores the account license after sign in. Android: the Edition and license dialog has the same actions, and restores quietly after sign in.
+- Sign in with Apple was already on both clients next to Google and email. It uses the same Firebase Apple provider and the same backend token check. No code change was needed. See docs/linked-machines.md for the Apple setup facts.
+- Server (not deployed by the app): new `license_accounts` table and `link`, `account`, `unlink` actions on `license.php` (Firebase bearer token required), link/unlink in `license-admin.php` and `license-admin.mjs`. See server/cloud-api/DEPLOY.md section 8.
+- Desktop 3.39.0, Android 3.39.0 (versionCode 33900). The Windows installer, Linux archive and install script now report 3.39.0 (VERSION.txt, version manifest, install.ps1).
+- Windows installer fix: an update (silent or not) is now recognised as an update. Before, the check was cut off by NSIS's 1024-character command limit, so an update acted like a fresh install, showed "Username is required" and did not restart Drivebay. The check is now a script (`windows/detect-update.ps1`). A fresh install still requires a username and password. The free-port search and the router-address lookup are scripts too (`suggest-port.ps1`, `router-addresses.ps1`); both were over the same limit. A CI test (`installer/nsis-limits.test.mjs`) now fails if any NSIS string goes over 1024 characters.
+- macOS and Linux installer fix: `install.sh` stops a running copy before it replaces files. On a Mac the login item stays loaded but stopped (KeepAlive is off), and the script treated "loaded" as "running", so an update left Drivebay down until the next login. It now starts the loaded login item again (launchctl kickstart), and on Linux starts a stopped systemd user unit. Covered by tests with fake launchctl and systemctl.
+
+## 3.38.18 (not released)
+
+- Android 3.38.18 (versionCode 33818). The in-app explorer's action bar says Move (it was labeled Cut) for one or many selected items. Move works inside one machine (the host's own MOVE), between machines, and to or from this phone. Between machines it copies first, checks every file and folder landed with the same size, and only then removes the original; if the check or the removal fails the original stays.
+- The paste box now goes away as soon as a paste finishes (copy or move) or is cancelled. Before, a finished copy left it on screen. A paste that fails before anything transfers keeps it so you can try another folder.
+- The desktop web explorer already clears its paste bar when a paste starts and was left unchanged. Desktop is still 3.38.16.
+
+## 3.38.17 (not released)
+
+- Android 3.38.17 (versionCode 33817). The Open my devices dialog uses Close instead of Cancel, and so do other info-only dialogs (Downloads and Error log) where nothing is being canceled. Each machine's Forget and Remote access buttons sit side by side as half-width outlined buttons, with Open drives still full width.
+
+## 3.38.16 (not released)
+
+- Invited people can see pending invitations for the Google or Apple account they signed in with, enter the user join password, request to join, and see a waiting-for-owner-approval state. After approval, the owner's machines appear in My devices and the explorer, limited to the Shared folder, that person's private folder, and any extra grants.
+- Owner machines publish a member-visible (UJK-encrypted) directory on each heartbeat so approved users see those machines automatically.
+- The desktop app version string is 3.38.16 (it no longer reports 3.38.1). Android is 3.38.16 (versionCode 33816).
+- The live license cap is documented rather than guessed: live licenses are key- and machine-hash-based in a separate store, not Firebase-uid-linked. Owner and lifetime codes stay unlimited. User devices will count toward Pro 3 / Elite 15 / Enterprise 25+ once a uid-linked license record exists.
+
+## 3.38.15 (not released)
+- Invited users (members): the owner invites someone by their Google or Apple email. That person signs in with that exact account, enters a separate user join password, and still has to be accepted on a trusted admin device. They cannot approve joins or invite anyone.
+- New users start with a network Shared folder (read-only) and their own private folder (read and write). Nothing else is visible until the owner grants a specific folder or drive, read-only by default, with write and remote access optional. Removing a person asks whether to keep or delete their folder.
+- Enforcement is on the machine's file server (WebDAV, explorer, copy/move) and in the cloud API, not only in the Settings UI. User devices count toward the owner's plan cap (Pro 3, Elite 15, Enterprise 25+; owner and lifetime codes stay unlimited).
+- Settings > My devices has a People section on the desktop app. The Android app (3.38.15, versionCode 33815) can approve joins and grant or revoke access from My devices.
+
+## 3.38.14 (not released)
+- On the Windows, Mac, and Linux desktop apps, Settings has two sliders side by side: Start when I sign in, and Start with the computer (service) (on Windows, Start with Windows). Turning one on turns the other off. Both can be off. The sliders are hidden in Pinokio and in the Android app.
+- Start when I sign in does not need administrator permission. On Windows it is the current per-user launcher and tray. On a Mac it is a LaunchAgent. On Linux it is a systemd user service, or a desktop autostart entry if a user systemd session is not available.
+- Start with the computer starts at boot, even when no one is signed in, and asks for administrator permission once. On Windows it installs a Windows service (WinSW, MIT license). On a Mac it installs a LaunchDaemon that runs as your user. On Linux it installs a systemd system unit that runs as your user (pkexec, with a sudo fallback). The service uses the same config, keys, and data folder as the existing install, with restart on failure. The tray and launcher attach to that server instead of starting a second copy on the same port. Mapped drive letters and Finder or desktop mounts only appear after you sign in.
+- Uninstall removes the login entry and the boot service if one was installed.
+
+## 3.38.1
+- The remote-access banner is titled "Unprotected port forward on — reachable from the internet, outside Tailscale," with the mode, time left, and an Off now button. The description says the open port uses plain HTTP, so traffic is not encrypted, and that opening files still takes a signed-in DriveBay account, a paired device, or an API token. Mesa and Moon cannot see your transfers or your devices.
+- A signed-in session can read that banner status without being the PC's own browser, so a phone opening the computer in the web UI can see it. WebDAV and `/api/link` refuse public-internet requests while the toggle is off in Both mode, even if direct internet sharing is on.
+- Android 3.38.1 (versionCode 33801). The Windows installer, the macOS disk image, and the Linux archive report 3.38.1.
+
+## 3.38.0
+- The signed-in machine list is encrypted on your devices. Each device creates a key and locks public keys, names, addresses, ports, and the hidden flag with AES-256-GCM. Mesa and Moon's server only stores the Firebase account id, an opaque machine id, ciphertext, a nonce, last-seen (so others can see if a machine is online), and wrapped copies of that key. A recovery passphrase (Argon2id) is required. You can also save a passkey (WebAuthn PRF). A one-time recovery key is shown once. Mesa and Moon cannot recover the list if those are lost. Existing plaintext rows are rewritten the first time you lock the list.
+- From a signed-in device already on your Tailscale network, turn another computer's regular internet / port-forward path on or off, with a 15 minute, 1 hour, 4 hour, or 24 hour time limit and read-only or read-and-write. Both devices show a "Remote access is on" banner with a countdown. Pairing is still required. Tailscale-only computers stay Tailscale-only until they are set to Both.
+- Android 3.38.0 (versionCode 33800) generates a real Ed25519 keypair and keeps the private key on the phone. The PHP API and the Firebase passkey page are staged in the repo and are not deployed until you say so. The Windows installer, the macOS disk image, and the Linux archive report 3.38.0.
+
+## 3.37.2
+- Google and Apple sign-in go through an https page on the Firebase project's own domain (`https://<authDomain>/drivebay-signin.html`), which runs Firebase's handler at `/__/auth/handler`. Android no longer sends Google a `drivebay://` return address (Google answered Error 400 invalid_request), and the Mac no longer gives Apple a plain http return address. The page hands the session back to the Android app or to Settings on this computer only. Email sign-in is unchanged.
+- The file browser has a menu bar with File, Edit, View and Organize dropdowns. The main bar and the menu bar stay pinned at the top on phones and computers. Only the file list scrolls.
+- Long press a file or folder on a phone, or right-click it on a computer, for Open, Select, Cut, Copy, Paste, Rename, Delete (it asks first) and Send to. Ctrl or Cmd click selects more than one. Ctrl X, Ctrl C and Ctrl V work too.
+- After Cut or Copy, a paste bar stays under the menu bar while you open other folders. It shows what is waiting, such as 2 items cut, with Paste here and Cancel. It goes away after you paste or cancel. Paste never overwrites: a name that is taken gets " (copy)". Cut follows the rename and move switches in Settings. Copy follows the upload switches.
+- Send to opens the Android share sheet in the app, the system share sheet in browsers that have one, and otherwise downloads the file.
+- Android 3.37.2 (versionCode 33702). The Windows installer, the macOS disk image, and the Linux archive report 3.37.2.
+
 ## 3.37.1
 - Settings can sign in with email and a password, next to Continue with Google and Continue with Apple. Create account, sign in, sign out, and the password reset email use Firebase email/password. The password is not stored. Drivebay stores the Firebase ID token and refresh token the same way it stores Google and Apple. An email that already belongs to Google or Apple is not given a second user and is not given a password from this screen. Drivebay tells you to use that button, so it stays one Mesa and Moon account and the same machine list.
 - A mounted machine or phone is named from that computer's display name, such as Aaron's Mac Mini. The name stays short. A second machine with the same name gets a number. Windows still chooses a drive letter for net use. Drivebay does not show the letter. Explorer shows the computer name in `_LabelFromReg`. macOS uses that name with `mount_webdav -v` or rclone `--volname`, in `~/Drivebay/<name>`. Linux gio shows the WebDAV display name, which is the computer name. rclone uses the same folder name.

@@ -10,7 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ExplorerRouteImport } from './routes/explorer'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as RemoteRouteImport } from './routes/remote'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ApiDownloadRouteImport } from './routes/api/download'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
@@ -18,16 +20,33 @@ import { Route as ApiUpdateApplyRouteImport } from './routes/api/update-apply'
 import { Route as ApiUpdateStatusRouteImport } from './routes/api/update-status'
 import { Route as ApiUploadRouteImport } from './routes/api/upload'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiRemoteDesktopSplatRouteImport } from './routes/api/remote-desktop/$'
 import { Route as ApiV1SplatRouteImport } from './routes/api/v1/$'
+import { Route as ApiXFileRouteImport } from './routes/api/x/file'
+import { Route as ApiXListRouteImport } from './routes/api/x/list'
+import { Route as ApiXOpRouteImport } from './routes/api/x/op'
+import { Route as ApiXSearchRouteImport } from './routes/api/x/search'
+import { Route as ApiXSourcesRouteImport } from './routes/api/x/sources'
+import { Route as ApiXTransferRouteImport } from './routes/api/x/transfer'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ExplorerRoute = ExplorerRouteImport.update({
+  id: '/explorer',
+  path: '/explorer',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RemoteRoute = RemoteRouteImport.update({
+  id: '/remote',
+  path: '/remote',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -65,15 +84,52 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRemoteDesktopSplatRoute = ApiRemoteDesktopSplatRouteImport.update({
+  id: '/api/remote-desktop/$',
+  path: '/api/remote-desktop/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
   id: '/api/v1/$',
   path: '/api/v1/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiXFileRoute = ApiXFileRouteImport.update({
+  id: '/api/x/file',
+  path: '/api/x/file',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiXListRoute = ApiXListRouteImport.update({
+  id: '/api/x/list',
+  path: '/api/x/list',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiXOpRoute = ApiXOpRouteImport.update({
+  id: '/api/x/op',
+  path: '/api/x/op',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiXSearchRoute = ApiXSearchRouteImport.update({
+  id: '/api/x/search',
+  path: '/api/x/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiXSourcesRoute = ApiXSourcesRouteImport.update({
+  id: '/api/x/sources',
+  path: '/api/x/sources',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiXTransferRoute = ApiXTransferRouteImport.update({
+  id: '/api/x/transfer',
+  path: '/api/x/transfer',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/explorer': typeof ExplorerRoute
   '/login': typeof LoginRoute
+  '/remote': typeof RemoteRoute
   '/settings': typeof SettingsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/health': typeof ApiHealthRoute
@@ -81,11 +137,20 @@ export interface FileRoutesByFullPath {
   '/api/update-status': typeof ApiUpdateStatusRoute
   '/api/upload': typeof ApiUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/remote-desktop/$': typeof ApiRemoteDesktopSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/api/x/file': typeof ApiXFileRoute
+  '/api/x/list': typeof ApiXListRoute
+  '/api/x/op': typeof ApiXOpRoute
+  '/api/x/search': typeof ApiXSearchRoute
+  '/api/x/sources': typeof ApiXSourcesRoute
+  '/api/x/transfer': typeof ApiXTransferRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/explorer': typeof ExplorerRoute
   '/login': typeof LoginRoute
+  '/remote': typeof RemoteRoute
   '/settings': typeof SettingsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/health': typeof ApiHealthRoute
@@ -93,12 +158,21 @@ export interface FileRoutesByTo {
   '/api/update-status': typeof ApiUpdateStatusRoute
   '/api/upload': typeof ApiUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/remote-desktop/$': typeof ApiRemoteDesktopSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/api/x/file': typeof ApiXFileRoute
+  '/api/x/list': typeof ApiXListRoute
+  '/api/x/op': typeof ApiXOpRoute
+  '/api/x/search': typeof ApiXSearchRoute
+  '/api/x/sources': typeof ApiXSourcesRoute
+  '/api/x/transfer': typeof ApiXTransferRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/explorer': typeof ExplorerRoute
   '/login': typeof LoginRoute
+  '/remote': typeof RemoteRoute
   '/settings': typeof SettingsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/health': typeof ApiHealthRoute
@@ -106,13 +180,22 @@ export interface FileRoutesById {
   '/api/update-status': typeof ApiUpdateStatusRoute
   '/api/upload': typeof ApiUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/remote-desktop/$': typeof ApiRemoteDesktopSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/api/x/file': typeof ApiXFileRoute
+  '/api/x/list': typeof ApiXListRoute
+  '/api/x/op': typeof ApiXOpRoute
+  '/api/x/search': typeof ApiXSearchRoute
+  '/api/x/sources': typeof ApiXSourcesRoute
+  '/api/x/transfer': typeof ApiXTransferRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/explorer'
     | '/login'
+    | '/remote'
     | '/settings'
     | '/api/download'
     | '/api/health'
@@ -120,11 +203,20 @@ export interface FileRouteTypes {
     | '/api/update-status'
     | '/api/upload'
     | '/api/auth/$'
+    | '/api/remote-desktop/$'
     | '/api/v1/$'
+    | '/api/x/file'
+    | '/api/x/list'
+    | '/api/x/op'
+    | '/api/x/search'
+    | '/api/x/sources'
+    | '/api/x/transfer'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/explorer'
     | '/login'
+    | '/remote'
     | '/settings'
     | '/api/download'
     | '/api/health'
@@ -132,11 +224,20 @@ export interface FileRouteTypes {
     | '/api/update-status'
     | '/api/upload'
     | '/api/auth/$'
+    | '/api/remote-desktop/$'
     | '/api/v1/$'
+    | '/api/x/file'
+    | '/api/x/list'
+    | '/api/x/op'
+    | '/api/x/search'
+    | '/api/x/sources'
+    | '/api/x/transfer'
   id:
     | '__root__'
     | '/'
+    | '/explorer'
     | '/login'
+    | '/remote'
     | '/settings'
     | '/api/download'
     | '/api/health'
@@ -144,12 +245,21 @@ export interface FileRouteTypes {
     | '/api/update-status'
     | '/api/upload'
     | '/api/auth/$'
+    | '/api/remote-desktop/$'
     | '/api/v1/$'
+    | '/api/x/file'
+    | '/api/x/list'
+    | '/api/x/op'
+    | '/api/x/search'
+    | '/api/x/sources'
+    | '/api/x/transfer'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ExplorerRoute: typeof ExplorerRoute
   LoginRoute: typeof LoginRoute
+  RemoteRoute: typeof RemoteRoute
   SettingsRoute: typeof SettingsRoute
   ApiDownloadRoute: typeof ApiDownloadRoute
   ApiHealthRoute: typeof ApiHealthRoute
@@ -157,7 +267,14 @@ export interface RootRouteChildren {
   ApiUpdateStatusRoute: typeof ApiUpdateStatusRoute
   ApiUploadRoute: typeof ApiUploadRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiRemoteDesktopSplatRoute: typeof ApiRemoteDesktopSplatRoute
   ApiV1SplatRoute: typeof ApiV1SplatRoute
+  ApiXFileRoute: typeof ApiXFileRoute
+  ApiXListRoute: typeof ApiXListRoute
+  ApiXOpRoute: typeof ApiXOpRoute
+  ApiXSearchRoute: typeof ApiXSearchRoute
+  ApiXSourcesRoute: typeof ApiXSourcesRoute
+  ApiXTransferRoute: typeof ApiXTransferRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -169,11 +286,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/explorer': {
+      id: '/explorer'
+      path: '/explorer'
+      fullPath: '/explorer'
+      preLoaderRoute: typeof ExplorerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/remote': {
+      id: '/remote'
+      path: '/remote'
+      fullPath: '/remote'
+      preLoaderRoute: typeof RemoteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -225,6 +356,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/remote-desktop/$': {
+      id: '/api/remote-desktop/$'
+      path: '/api/remote-desktop/$'
+      fullPath: '/api/remote-desktop/$'
+      preLoaderRoute: typeof ApiRemoteDesktopSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/$': {
       id: '/api/v1/$'
       path: '/api/v1/$'
@@ -232,12 +370,56 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/x/file': {
+      id: '/api/x/file'
+      path: '/api/x/file'
+      fullPath: '/api/x/file'
+      preLoaderRoute: typeof ApiXFileRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/x/list': {
+      id: '/api/x/list'
+      path: '/api/x/list'
+      fullPath: '/api/x/list'
+      preLoaderRoute: typeof ApiXListRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/x/op': {
+      id: '/api/x/op'
+      path: '/api/x/op'
+      fullPath: '/api/x/op'
+      preLoaderRoute: typeof ApiXOpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/x/search': {
+      id: '/api/x/search'
+      path: '/api/x/search'
+      fullPath: '/api/x/search'
+      preLoaderRoute: typeof ApiXSearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/x/sources': {
+      id: '/api/x/sources'
+      path: '/api/x/sources'
+      fullPath: '/api/x/sources'
+      preLoaderRoute: typeof ApiXSourcesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/x/transfer': {
+      id: '/api/x/transfer'
+      path: '/api/x/transfer'
+      fullPath: '/api/x/transfer'
+      preLoaderRoute: typeof ApiXTransferRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ExplorerRoute: ExplorerRoute,
   LoginRoute: LoginRoute,
+  RemoteRoute: RemoteRoute,
   SettingsRoute: SettingsRoute,
   ApiDownloadRoute: ApiDownloadRoute,
   ApiHealthRoute: ApiHealthRoute,
@@ -245,7 +427,14 @@ const rootRouteChildren: RootRouteChildren = {
   ApiUpdateStatusRoute: ApiUpdateStatusRoute,
   ApiUploadRoute: ApiUploadRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiRemoteDesktopSplatRoute: ApiRemoteDesktopSplatRoute,
   ApiV1SplatRoute: ApiV1SplatRoute,
+  ApiXFileRoute: ApiXFileRoute,
+  ApiXListRoute: ApiXListRoute,
+  ApiXOpRoute: ApiXOpRoute,
+  ApiXSearchRoute: ApiXSearchRoute,
+  ApiXSourcesRoute: ApiXSourcesRoute,
+  ApiXTransferRoute: ApiXTransferRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

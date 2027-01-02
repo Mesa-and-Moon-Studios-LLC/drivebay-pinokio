@@ -44,9 +44,12 @@ internal static class Program
     static ToolStripMenuItem startItem;
     static ToolStripMenuItem stopItem;
     static ToolStripMenuItem restartItem;
-    static ToolStripMenuItem startupItem;
+    static ToolStripMenuItem loginStartupItem;
+    static ToolStripMenuItem serviceStartupItem;
     static ToolStripMenuItem phoneItem;
+    static ToolStripMenuItem remoteKillItem;
     static ToolStripMenuItem updateAvailableItem;
+    static bool remoteSessionShown;
     static bool updateBalloonShown;
     static int applyRunning;
     static PhoneForm phoneForm;
@@ -70,6 +73,15 @@ internal static class Program
         catch (AbandonedMutexException)
         {
             ownsMutex = true;
+        }
+
+        JoinNotify.Home = HomeDir;
+        JoinNotify.Port = ReadPort;
+        if (!ownsMutex && JoinNotify.IsJoinLaunch(args))
+        {
+            // A Deny, Approve, or Review tap on a join-request notification. Hand it to the running tray.
+            JoinNotify.HandleLaunchArgs(args);
+            return;
         }
 
         if (!ownsMutex)
@@ -115,6 +127,9 @@ internal static class Program
         {
             if (e.Button == MouseButtons.Left) OpenDrivebay();
         };
+        JoinNotify.Log = Log;
+        JoinNotify.Review = delegate { OpenDrivebay(); };
+        if (JoinNotify.IsJoinLaunch(args)) JoinNotify.HandleLaunchArgs(args);
         PhoneMount.TrayLog = Log;
         PhoneMount.UiThread = sink;
         PhoneMount.Notify = delegate(string title, string text)
@@ -170,7 +185,7 @@ internal static class Program
 
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         timer.Interval = 2000;
-        timer.Tick += delegate { Tick(); PhoneMount.Tick(); };
+        timer.Tick += delegate { Tick(); PhoneMount.Tick(); JoinNotify.Tick(); RefreshRemoteDesktop(); };
         timer.Start();
 
         openWhenReady = !background;
@@ -188,7 +203,9 @@ internal static class Program
         });
         updateThread.IsBackground = true;
         updateThread.Start();
+        RemoteDesktopHelper.Start();
         Application.Run();
+        RemoteDesktopHelper.Stop();
     }
 
     static bool HasArg(string[] args, string name)
@@ -248,15 +265,15 @@ internal static class Program
         restartItem.Click += delegate { RestartServer(); };
         phoneItem = new ToolStripMenuItem("Connect my phone...");
         phoneItem.Click += delegate { OpenPhoneForm(); };
+        remoteKillItem = new ToolStripMenuItem("End remote session");
+        remoteKillItem.Visible = false;
+        remoteKillItem.Click += delegate { KillRemoteDesktop(); };
         ToolStripMenuItem logsItem = new ToolStripMenuItem("Open logs folder");
         logsItem.Click += delegate { OpenLogs(); };
-        startupItem = new ToolStripMenuItem("Start with Windows");
-        startupItem.Checked = ReadStartWithWindows();
-        startupItem.Click += delegate
-        {
-            SetStartWithWindows(!ReadStartWithWindows());
-            startupItem.Checked = ReadStartWithWindows();
-        };
+        loginStartupItem = new ToolStripMenuItem("Start when I sign in");
+        loginStartupItem.Click += delegate { ToggleStartup("login"); };
+        serviceStartupItem = new ToolStripMenuItem("Start with Windows (service)");
+        serviceStartupItem.Click += delegate { ToggleStartup("service"); };
         ToolStripMenuItem resetItem = new ToolStripMenuItem("Reset password");
         resetItem.Click += delegate { ResetPassword(); };
         ToolStripMenuItem quitItem = new ToolStripMenuItem("Quit");
@@ -270,6 +287,7 @@ internal static class Program
         menu.Items.Add(restartItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(phoneItem);
+        menu.Items.Add(remoteKillItem);
         menu.Items.Add(new ToolStripSeparator());
         updateAvailableItem = new ToolStripMenuItem("Update available");
         updateAvailableItem.Visible = false;
@@ -277,7 +295,8 @@ internal static class Program
         ToolStripMenuItem updateItem = new ToolStripMenuItem("Check for updates");
         updateItem.Click += delegate { CheckForUpdates(true); };
         menu.Items.Add(logsItem);
-        menu.Items.Add(startupItem);
+        menu.Items.Add(loginStartupItem);
+        menu.Items.Add(serviceStartupItem);
         menu.Items.Add(updateAvailableItem);
         menu.Items.Add(updateItem);
         menu.Items.Add(new ToolStripSeparator());
@@ -285,7 +304,7 @@ internal static class Program
         menu.Items.Add(quitItem);
         menu.Opening += delegate
         {
-            startupItem.Checked = ReadStartWithWindows();
+            RefreshStartupItems();
             RefreshMenu();
             RefreshPhoneItem();
             RefreshUpdateItem();
@@ -345,6 +364,11 @@ internal static class Program
 
     static bool ReadStartWithWindows()
     {
+        return ReadLoginStartup();
+    }
+
+    static bool ReadLoginStartup()
+    {
         try
         {
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
@@ -362,6 +386,11 @@ internal static class Program
 
     static void SetStartWithWindows(bool enabled)
     {
+        SetLoginStartup(enabled);
+    }
+
+    static void SetLoginStartup(bool enabled)
+    {
         try
         {
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
@@ -373,8 +402,117 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Log("Could not update Start with Windows: " + ex.Message);
+            Log("Could not update Start when I sign in: " + ex.Message);
         }
+    }
+
+    static string ServiceState()
+    {
+        try
+        {
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = "sc.exe";
+            info.Arguments = "query Drivebay";
+            info.CreateNoWindow = true;
+            info.UseShellExecute = false;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            Process process = Process.Start(info);
+            if (process == null) return "absent";
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit(3000);
+            if (output.IndexOf("does not exist", StringComparison.OrdinalIgnoreCase) >= 0) return "absent";
+            if (System.Text.RegularExpressions.Regex.IsMatch(output, @"STATE\s*:\s*\d+\s+RUNNING")) return "running";
+            if (System.Text.RegularExpressions.Regex.IsMatch(output, @"STATE\s*:\s*\d+\s+START_PENDING")) return "starting";
+            if (System.Text.RegularExpressions.Regex.IsMatch(output, @"STATE\s*:\s*\d+\s+CONTINUE_PENDING")) return "starting";
+            if (System.Text.RegularExpressions.Regex.IsMatch(output, @"STATE\s*:\s*\d+\s+STOP_PENDING")) return "stopping";
+            if (System.Text.RegularExpressions.Regex.IsMatch(output, @"STATE\s*:\s*\d+\s+STOPPED")) return "stopped";
+            if (output.IndexOf("1060") >= 0) return "absent";
+            return "absent";
+        }
+        catch
+        {
+            return "absent";
+        }
+    }
+
+    static bool ServiceManaged()
+    {
+        return ServiceState() != "absent";
+    }
+
+    static int RunStartupHelper(string mode)
+    {
+        string script = Path.Combine(InstallDir(), "windows", "set-startup.ps1");
+        if (!File.Exists(script))
+        {
+            Log("The Drivebay startup helper is missing.");
+            return 1;
+        }
+        try
+        {
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = "powershell.exe";
+            info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Mode " + mode + " -HomeDir \"" + HomeDir() + "\" -InstallDir \"" + InstallDir() + "\"";
+            info.CreateNoWindow = true;
+            info.UseShellExecute = false;
+            Process process = Process.Start(info);
+            if (process == null) return 1;
+            process.WaitForExit(180000);
+            return process.HasExited ? process.ExitCode : 1;
+        }
+        catch (Exception ex)
+        {
+            Log("Could not run the startup helper: " + ex.Message);
+            return 1;
+        }
+    }
+
+    static void ToggleStartup(string which)
+    {
+        string service = ServiceState();
+        bool login = ReadLoginStartup();
+        string current = service != "absent" ? "service" : (login ? "login" : "off");
+        string next = current == which ? "off" : which;
+        if (next == "login" && current != "service")
+        {
+            SetLoginStartup(true);
+        }
+        else
+        {
+            int code = RunStartupHelper(next);
+            if (code == 1223)
+            {
+                Log("The administrator prompt was cancelled. The startup setting was not changed.");
+            }
+            else if (next == "login" && ServiceState() == "absent")
+            {
+                SetLoginStartup(true);
+            }
+            else if (next == "off" && ServiceState() == "absent")
+            {
+                SetLoginStartup(false);
+            }
+        }
+        RefreshStartupItems();
+        RefreshMenu();
+    }
+
+    static void RefreshStartupItems()
+    {
+        if (loginStartupItem == null || serviceStartupItem == null) return;
+        string service = ServiceState();
+        bool login = ReadLoginStartup();
+        loginStartupItem.Checked = login && service == "absent";
+        serviceStartupItem.Checked = service != "absent";
+    }
+
+    static bool ControlService(string action)
+    {
+        int code = RunStartupHelper(action + "-service");
+        if (code == 0) return true;
+        Log("Could not " + action + " the Drivebay service.");
+        return false;
     }
 
     static int ReadPort()
@@ -921,6 +1059,21 @@ internal static class Program
             }
             return;
         }
+        string service = ServiceState();
+        if (service == "running" || service == "starting")
+        {
+            SetState(RunState.Starting, ReadPort());
+            return;
+        }
+        if (service == "stopped" || service == "stopping")
+        {
+            userStopped = false;
+            announceNextUp = announce;
+            SetState(RunState.Starting, ReadPort());
+            Log("Starting the Drivebay Windows service.");
+            ControlService("start");
+            return;
+        }
         if (ServerAlive()) return;
         userStopped = false;
         announceNextUp = announce;
@@ -949,9 +1102,17 @@ internal static class Program
                 serverProcess.EnableRaisingEvents = true;
                 serverProcess.Exited += delegate
                 {
+                    int exitCode = 0;
                     try
                     {
-                        sink.BeginInvoke((MethodInvoker)delegate { OnServerExited(); });
+                        exitCode = serverProcess != null ? serverProcess.ExitCode : 0;
+                    }
+                    catch
+                    {
+                    }
+                    try
+                    {
+                        sink.BeginInvoke((MethodInvoker)delegate { OnServerExited(exitCode); });
                     }
                     catch
                     {
@@ -968,7 +1129,39 @@ internal static class Program
         }
     }
 
-    static void OnServerExited()
+    static int crashCount;
+    static DateTime crashWindowStart = DateTime.MinValue;
+
+    // If the server (launcher) dies on its own with an error code, start it again.
+    static void RestartAfterCrash()
+    {
+        DateTime now = DateTime.UtcNow;
+        if ((now - crashWindowStart).TotalMinutes > 10)
+        {
+            crashWindowStart = now;
+            crashCount = 0;
+        }
+        crashCount++;
+        if (crashCount > 5)
+        {
+            Log("Drivebay server keeps stopping. Not restarting it again.");
+            return;
+        }
+        int delay = Math.Min(15000, 2000 * crashCount);
+        Log("Restarting the Drivebay server in " + (delay / 1000) + " seconds.");
+        System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer();
+        retry.Interval = delay;
+        retry.Tick += delegate
+        {
+            retry.Stop();
+            retry.Dispose();
+            if (quitting || userStopped || ServerAlive()) return;
+            StartServer(false);
+        };
+        retry.Start();
+    }
+
+    static void OnServerExited(int exitCode)
     {
         serverProcess = null;
         if (quitting) return;
@@ -985,6 +1178,8 @@ internal static class Program
         }
         SetState(RunState.Failed, port);
         Log("Drivebay server stopped unexpectedly.");
+        if (ServiceManaged()) return;
+        if (exitCode != 0) RestartAfterCrash();
     }
 
     static void StopServer()
@@ -992,6 +1187,14 @@ internal static class Program
         userStopped = true;
         announceNextUp = false;
         openWhenReady = false;
+        if (ServiceManaged())
+        {
+            Log("Stopping the Drivebay Windows service.");
+            ControlService("stop");
+            int servicePort = ReadPort();
+            if (!Probe(servicePort)) SetState(RunState.Stopped, servicePort);
+            return;
+        }
         StopServerProcess();
         int port = ReadPort();
         if (!Probe(port)) SetState(RunState.Stopped, port);
@@ -1030,6 +1233,16 @@ internal static class Program
 
     static void RestartServer()
     {
+        if (ServiceManaged())
+        {
+            userStopped = false;
+            openWhenReady = false;
+            announceNextUp = true;
+            SetState(RunState.Starting, ReadPort());
+            Log("Restarting the Drivebay Windows service.");
+            ControlService("restart");
+            return;
+        }
         StopServer();
         userStopped = false;
         openWhenReady = false;
@@ -1041,7 +1254,7 @@ internal static class Program
         if (quitting) return;
         quitting = true;
         userStopped = true;
-        StopServerProcess();
+        if (!ServiceManaged()) StopServerProcess();
         if (notifyIcon != null)
         {
             notifyIcon.Visible = false;
@@ -1093,9 +1306,18 @@ internal static class Program
             }
             return;
         }
+        if (ServiceManaged())
+        {
+            string service = ServiceState();
+            if (service == "starting") SetState(RunState.Starting, port);
+            else if (userStopped || service == "stopped") SetState(RunState.Stopped, port);
+            else if (state == RunState.Running) SetState(RunState.Failed, port);
+            return;
+        }
         if (state == RunState.Running && !userStopped && !ServerAlive())
         {
             SetState(RunState.Failed, port);
+            StartServer(false);
         }
     }
 
@@ -1129,6 +1351,82 @@ internal static class Program
         }
     }
 
+    static string RemoteStatusPath()
+    {
+        return Path.Combine(Path.Combine(HomeDir(), "data"), "remote-desktop-status.json");
+    }
+
+    static string RemoteKillPath()
+    {
+        return Path.Combine(Path.Combine(HomeDir(), "data"), "remote-desktop-kill");
+    }
+
+    static bool RemoteSessionActive()
+    {
+        try
+        {
+            string path = RemoteStatusPath();
+            if (!File.Exists(path)) return false;
+            string text = File.ReadAllText(path);
+            return text.IndexOf("\"active\": true") >= 0 || text.IndexOf("\"active\":true") >= 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static void RefreshRemoteDesktop()
+    {
+        bool active = RemoteSessionActive();
+        if (remoteKillItem != null) remoteKillItem.Visible = active;
+        if (active)
+        {
+            notifyIcon.Text = Tip("Drivebay - remote session active");
+            if (!remoteSessionShown)
+            {
+                remoteSessionShown = true;
+                notifyIcon.BalloonTipTitle = "Drivebay";
+                notifyIcon.BalloonTipText = "Remote session active. Use End remote session to stop it.";
+                notifyIcon.ShowBalloonTip(6000);
+            }
+        }
+        else
+        {
+            remoteSessionShown = false;
+        }
+    }
+
+    static void KillRemoteDesktop()
+    {
+        try
+        {
+            string dir = Path.Combine(HomeDir(), "data");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(RemoteKillPath(), DateTime.UtcNow.Ticks.ToString());
+        }
+        catch
+        {
+        }
+        try
+        {
+            int port = ReadPort();
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/remote-desktop/kill");
+            request.Method = "POST";
+            request.Timeout = 2000;
+            request.Proxy = null;
+            request.ContentType = "application/json";
+            byte[] body = Encoding.UTF8.GetBytes("{}");
+            request.ContentLength = body.Length;
+            using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse()) { }
+        }
+        catch
+        {
+        }
+        RefreshRemoteDesktop();
+    }
+
     static void ShowRunningBalloon(int port)
     {
         notifyIcon.BalloonTipTitle = "Drivebay";
@@ -1142,7 +1440,9 @@ internal static class Program
         if (next == RunState.Running)
         {
             notifyIcon.Icon = appIcon;
-            notifyIcon.Text = Tip("Drivebay - running on port " + port);
+            notifyIcon.Text = Tip(ServiceManaged()
+                ? "Drivebay - Windows service on port " + port
+                : "Drivebay - running on port " + port);
         }
         else if (next == RunState.Starting)
         {
@@ -1165,9 +1465,13 @@ internal static class Program
     static void RefreshMenu()
     {
         if (startItem == null) return;
-        startItem.Enabled = state != RunState.Running && state != RunState.Starting;
-        stopItem.Enabled = state == RunState.Running || state == RunState.Starting;
+        string service = ServiceState();
+        bool managed = service != "absent";
+        bool up = state == RunState.Running || state == RunState.Starting;
+        startItem.Enabled = managed ? service == "stopped" : (state != RunState.Running && state != RunState.Starting);
+        stopItem.Enabled = managed ? (service == "running" || service == "starting") : up;
         restartItem.Enabled = true;
+        RefreshStartupItems();
     }
 
     static string Tip(string text)

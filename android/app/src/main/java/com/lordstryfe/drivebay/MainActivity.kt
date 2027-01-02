@@ -42,8 +42,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.lordstryfe.drivebay.remote.DrivebayHttp
+import com.lordstryfe.drivebay.remote.RemoteDesktopActivity
+import com.lordstryfe.drivebay.remote.RemoteDesktopStatus
+import com.lordstryfe.drivebay.remote.RemoteDesktopUrls
 import com.lordstryfe.drivebay.update.SideloadUpdatePrompt
 import com.lordstryfe.drivebay.update.UpdateCheckResult
 import com.lordstryfe.drivebay.update.UpdateInstaller
@@ -51,6 +56,7 @@ import com.lordstryfe.drivebay.update.UpdateSource
 import com.mesaandmoon.update.AppUpdateGate
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import kotlinx.coroutines.Dispatchers
+import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var urlInput: EditText
     private lateinit var connectBtn: MaterialButton
     private lateinit var settingsFab: FloatingActionButton
+    private lateinit var desktopFab: FloatingActionButton
     private lateinit var wifiOnlyLarge: CheckBox
     private lateinit var rememberLogin: CheckBox
     private lateinit var serverNameInput: EditText
@@ -99,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private var updatingShare = false
     /** Set while the All files access screen is open, so onResume can finish turning whole-phone mode on. */
     private var awaitingAllFiles = false
+    private var awaitingLinkAllFiles = false
 
     private val uploadLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -180,6 +188,14 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         MesaPanel.consume(this, intent)
+        reviewJoinRequests(intent)
+    }
+
+    /** Review on a join-request notification opens My devices, where the Join requests are listed. */
+    private fun reviewJoinRequests(intent: Intent?) {
+        if (intent?.getBooleanExtra(JoinRequestNotifier.EXTRA_REVIEW, false) != true) return
+        intent.removeExtra(JoinRequestNotifier.EXTRA_REVIEW)
+        window.decorView.post { MesaPanel.openJoinRequests(this) }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -204,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         urlInput = findViewById(R.id.urlInput)
         connectBtn = findViewById(R.id.connectBtn)
         settingsFab = findViewById(R.id.settingsFab)
+        desktopFab = findViewById(R.id.desktopFab)
         wifiOnlyLarge = findViewById(R.id.wifiOnlyLarge)
         rememberLogin = findViewById(R.id.rememberLogin)
         serverNameInput = findViewById(R.id.serverNameInput)
@@ -219,7 +236,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.pairedPcsSettingsBtn).setOnClickListener { showPairedPcs() }
         phoneShareBox = findViewById(R.id.phoneShareBox)
         MesaPanel.bind(this)
+        findViewById<MaterialButton>(R.id.nearbyBtn)?.setOnClickListener {
+            startActivity(Intent(this, com.lordstryfe.drivebay.nearby.NearbyActivity::class.java))
+        }
+        findViewById<TextView>(R.id.appVersionText)?.text = "Drivebay " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")" 
         MesaPanel.consume(this, intent)
+        reviewJoinRequests(intent)
         renderPhoneShare()
         if (CrashLog.hasUnseen(this)) {
             Toast.makeText(this, R.string.error_log_new, Toast.LENGTH_LONG).show()
@@ -247,6 +269,10 @@ class MainActivity : AppCompatActivity() {
                     showSetup(keepUrl = true)
                     return true
                 }
+                if (RemoteDesktopUrls.isRemoteDesktopUrl(url)) {
+                    openRemoteDesktop()
+                    return true
+                }
                 if (looksLikeDownload(url)) {
                     beginDownload(url, null, null)
                     return true
@@ -268,6 +294,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 view?.evaluateJavascript(PAGE_HOOK, null)
                 onServerUrlChanged(url)
+                refreshRemoteDesktopButton()
             }
 
             // The Drivebay UI is a single-page app: sign-in -> file browser is a pushState, not a page load.
@@ -336,6 +363,7 @@ class MainActivity : AppCompatActivity() {
 
         connectBtn.setOnClickListener { saveAndConnect() }
         settingsFab.setOnClickListener { showSetup(keepUrl = true) }
+        desktopFab.setOnClickListener { openRemoteDesktop() }
         downloadsBtn.setOnClickListener { downloadsList.show() }
         downloadsFab.setOnClickListener { downloadsList.show() }
         rememberLogin.setOnCheckedChangeListener { _, checked ->
@@ -412,6 +440,7 @@ class MainActivity : AppCompatActivity() {
         if (tailscalePanel.visibility == View.VISIBLE && isTailscaleInstalled()) {
             continueAfterTailscale()
         }
+        refreshRemoteDesktopButton()
     }
 
     override fun onPause() {
@@ -728,6 +757,77 @@ class MainActivity : AppCompatActivity() {
         pairedPcsBtn.visibility = visibility
     }
 
+    private fun refreshRemoteDesktopButton() {
+        if (!::desktopFab.isInitialized) return
+        if (webView.visibility != View.VISIBLE) {
+            desktopFab.visibility = View.GONE
+            return
+        }
+        val serverUrl = prefs.getString(KEY_URL, null)
+        if (serverUrl.isNullOrBlank()) {
+            desktopFab.visibility = View.GONE
+            return
+        }
+        val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
+        if (cookie.isBlank()) {
+            desktopFab.visibility = View.GONE
+            return
+        }
+        val userAgent = webView.settings.userAgentString ?: "DriveBayAndroid"
+        lifecycleScope.launch {
+            val enabled = withContext(Dispatchers.IO) {
+                runCatching {
+                    val result = DrivebayHttp.request(
+                        "GET",
+                        RemoteDesktopUrls.statusUrl(serverUrl),
+                        cookie,
+                        userAgent,
+                    )
+                    RemoteDesktopStatus.parse(result.status, result.body).enabled
+                }.getOrDefault(false)
+            }
+            desktopFab.visibility = if (enabled && webView.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun openRemoteDesktop() {
+        val serverUrl = prefs.getString(KEY_URL, null)
+        if (serverUrl.isNullOrBlank()) {
+            Toast.makeText(this, R.string.missing_url, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
+        if (cookie.isBlank()) {
+            Toast.makeText(this, R.string.remote_need_signin, Toast.LENGTH_LONG).show()
+            return
+        }
+        val userAgent = webView.settings.userAgentString ?: "DriveBayAndroid"
+        lifecycleScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val result = DrivebayHttp.request(
+                        "GET",
+                        RemoteDesktopUrls.statusUrl(serverUrl),
+                        cookie,
+                        userAgent,
+                    )
+                    RemoteDesktopStatus.parse(result.status, result.body)
+                }.getOrElse { RemoteDesktopStatus(false, false, it.message) }
+            }
+            if (!status.enabled) {
+                desktopFab.visibility = View.GONE
+                Toast.makeText(this@MainActivity, status.error ?: getString(R.string.remote_off), Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            startActivity(
+                Intent(this@MainActivity, RemoteDesktopActivity::class.java)
+                    .putExtra(RemoteDesktopActivity.EXTRA_SERVER, serverUrl)
+                    .putExtra(RemoteDesktopActivity.EXTRA_COOKIE, cookie)
+                    .putExtra(RemoteDesktopActivity.EXTRA_UA, userAgent),
+            )
+        }
+    }
+
     private fun showBrowser() {
         tailscalePanel.visibility = View.GONE
         setupPanel.visibility = View.GONE
@@ -735,6 +835,7 @@ class MainActivity : AppCompatActivity() {
         settingsFab.visibility = View.VISIBLE
         downloadsFab.visibility = if (downloadsAttention > 0) View.VISIBLE else View.GONE
         syncShareChrome()
+        refreshRemoteDesktopButton()
     }
 
     private fun checkForUpdates() {
@@ -768,6 +869,7 @@ class MainActivity : AppCompatActivity() {
         tailscalePanel.visibility = View.GONE
         webView.visibility = View.GONE
         settingsFab.visibility = View.GONE
+        desktopFab.visibility = View.GONE
         downloadsFab.visibility = View.GONE
         setupPanel.visibility = View.VISIBLE
         syncShareChrome()
@@ -777,6 +879,7 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.GONE
         setupPanel.visibility = View.GONE
         settingsFab.visibility = View.GONE
+        desktopFab.visibility = View.GONE
         downloadsFab.visibility = View.GONE
         tailscalePanel.visibility = View.VISIBLE
         syncShareChrome()
@@ -1052,8 +1155,21 @@ class MainActivity : AppCompatActivity() {
         return getString(R.string.phone_share_last_seen, seen)
     }
 
-    private fun openAllFilesSettings() {
-        awaitingAllFiles = true
+    fun requestLinkAllFiles() {
+        if (PhoneShareService.allFilesAccess()) {
+            MesaReciprocal.rememberNeedAllFiles(this, false)
+            PhoneShareService.start(this)
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setMessage("Allow all-files access so computers you've joined can open this phone's storage.")
+            .setPositiveButton(R.string.phone_share_whole_open) { _, _ -> openAllFilesSettings(forLink = true) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun openAllFilesSettings(forLink: Boolean = false) {
+        if (forLink) awaitingLinkAllFiles = true else awaitingAllFiles = true
         val specific = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
         try {
             startActivity(specific)
@@ -1088,6 +1204,13 @@ class MainActivity : AppCompatActivity() {
     private fun syncWholePhoneAccess() {
         if (Build.VERSION.SDK_INT < 30) return
         val granted = PhoneShareService.allFilesAccess()
+        if (awaitingLinkAllFiles || MesaReciprocal.needsAllFiles(this)) {
+            if (awaitingLinkAllFiles) awaitingLinkAllFiles = false
+            if (granted) {
+                MesaReciprocal.rememberNeedAllFiles(this, false)
+                PhoneShareService.start(this)
+            }
+        }
         if (awaitingAllFiles) {
             awaitingAllFiles = false
             if (granted) setWholePhone(true) else renderPhoneShare()
@@ -1280,7 +1403,7 @@ class MainActivity : AppCompatActivity() {
         val builder = AlertDialog.Builder(this)
             .setTitle(R.string.error_log_title)
             .setMessage(log ?: getString(R.string.error_log_empty))
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.close, null)
         if (log != null) {
             builder.setPositiveButton(R.string.error_log_share) { _, _ ->
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -1337,6 +1460,80 @@ class MainActivity : AppCompatActivity() {
     private fun looksLikeDownload(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("/api/download")
+    }
+
+    private fun beginShare(json: String) {
+        val items = PhoneSend.parse(json)
+        if (items.isEmpty()) {
+            Toast.makeText(this, R.string.share_failed, Toast.LENGTH_LONG).show()
+            return
+        }
+        val allowedHost = prefs.getString(KEY_URL, null)?.let(ServerAddress::hostOf)
+        if (allowedHost.isNullOrBlank() || items.any { !allowedHost.equals(ServerAddress.hostOf(it.url), ignoreCase = true) }) {
+            Toast.makeText(this, R.string.download_need_http, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (items.sumOf { it.size } > PhoneSend.MAX_TOTAL_BYTES) {
+            Toast.makeText(this, R.string.share_too_large, Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, R.string.share_preparing, Toast.LENGTH_SHORT).show()
+        CookieManager.getInstance().flush()
+        val agent = webView.settings.userAgentString.orEmpty()
+        lifecycleScope.launch {
+            val files = withContext(Dispatchers.IO) {
+                val dir = File(cacheDir, "share")
+                dir.deleteRecursively()
+                dir.mkdirs()
+                val names = PhoneSend.dedupe(items.map { it.name })
+                items.mapIndexedNotNull { index, item ->
+                    runCatching {
+                        val target = File(dir, names[index])
+                        val connection = (java.net.URL(item.url).openConnection() as java.net.HttpURLConnection).apply {
+                            val cookie = CookieManager.getInstance().getCookie(item.url).orEmpty()
+                            if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                            if (agent.isNotEmpty()) setRequestProperty("User-Agent", agent)
+                            connectTimeout = 15_000
+                            readTimeout = 60_000
+                        }
+                        try {
+                            if (connection.responseCode !in 200..299) return@runCatching null
+                            connection.inputStream.use { input -> target.outputStream().use { input.copyTo(it) } }
+                            target
+                        } finally {
+                            connection.disconnect()
+                        }
+                    }.getOrNull()
+                }
+            }
+            if (files.isEmpty()) {
+                Toast.makeText(this@MainActivity, R.string.share_failed, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val authority = "$packageName.fileprovider"
+            val uris = files.map { FileProvider.getUriForFile(this@MainActivity, authority, it) }
+            val types = files.map { PhoneSend.mimeOf(it.name) }
+            val send = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = types.first()
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = PhoneSend.commonMime(types)
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                }
+            }
+            val clip = android.content.ClipData.newRawUri(files.first().name, uris.first())
+            uris.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+            send.clipData = clip
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try {
+                startActivity(Intent.createChooser(send, getString(R.string.share_title)))
+            } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, R.string.share_failed, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun beginDownload(url: String, suggestedName: String?, knownSize: Long?) {
@@ -1490,6 +1687,12 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun autoSignInTried() {
             runOnUiThread { currentServer?.let { autoSubmitted.add(it.id) } }
+        }
+
+        /** Send to in the file browser menu. Opens the Android share sheet. */
+        @JavascriptInterface
+        fun shareFiles(json: String) {
+            runOnUiThread { beginShare(json) }
         }
 
         /** The Upload button in the Android app. The WebView file input is not used for this path. */

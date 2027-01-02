@@ -8,6 +8,26 @@ import { nitro } from "nitro/vite";
 import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 
 /**
+ * Remote desktop WebSocket tunnel. The RFB server stays off until the feature
+ * is enabled and a signed-in client opens a session.
+ */
+function remoteDesktopPlugin(): Plugin {
+  return {
+    name: "drivebay:remote-desktop",
+    configureServer(server) {
+      void server.ssrLoadModule("/src/lib/remote-desktop/attach.server.ts").then((mod) => {
+        const remote = mod as {
+          installRemoteDesktopUpgradeHook: () => void;
+          attachRemoteDesktopServer: (server: import("node:http").Server | null | undefined) => void;
+        };
+        remote.installRemoteDesktopUpgradeHook();
+        remote.attachRemoteDesktopServer(server.httpServer);
+      });
+    },
+  };
+}
+
+/**
  * Finish PGLite bootstrap during dev-server setup (before traffic). Vite awaits
  * async `configureServer` hooks. Production: `src/lib/db` kicks `ensureDbReady`
  * on import.
@@ -136,6 +156,8 @@ const standaloneBuild =
   process.env.DRIVEBAY_STANDALONE === "1" || process.env.DRIVEBAY_STANDALONE === "true";
 
 export default defineConfig(({ command }) => ({
+  // Build time in seconds. A license's "updates until" date is compared with this.
+  define: { __DRIVEBAY_BUILD_TS__: JSON.stringify(Math.floor(Date.now() / 1000)) },
   server: {
     host: "0.0.0.0",
     port: Number(process.env.PORT) || 8080,
@@ -150,6 +172,7 @@ export default defineConfig(({ command }) => ({
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
     tailwindcss(),
+    remoteDesktopPlugin(),
     tanstackStart(),
     ...(command === "build"
       ? [

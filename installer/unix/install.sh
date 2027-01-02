@@ -16,9 +16,9 @@ SOURCE="${DRIVEBAY_SOURCE:-$SOURCE}"
 HOME_DIR="${DRIVEBAY_HOME:-$HOME/.local/share/drivebay}"
 BIN_DIR="${DRIVEBAY_BIN_DIR:-$HOME/.local/bin}"
 NODE_VERSION="$(tr -d '[:space:]' < "$SOURCE/node-version.txt" 2>/dev/null || tr -d '[:space:]' < "$SOURCE/installer/node-version.txt")"
-VERSION_LINE="$(head -n 1 "$SOURCE/VERSION.txt" 2>/dev/null || echo "Drivebay 3.37.1")"
+VERSION_LINE="$(head -n 1 "$SOURCE/VERSION.txt" 2>/dev/null || echo "Drivebay 3.38.1")"
 VERSION="$(printf '%s\n' "$VERSION_LINE" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)"
-VERSION="${VERSION:-3.37.1}"
+VERSION="${VERSION:-3.38.1}"
 
 # No desktop session (SSH or a headless server): do not try to open a browser.
 if [[ "$(uname -s)" != "Darwin" && -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
@@ -146,14 +146,19 @@ if [[ -d "$SOURCE/app" ]]; then
   rm -rf "$HOME_DIR/program/app"
   cp -R "$SOURCE/app" "$HOME_DIR/program/app"
 fi
-for name in launcher.mjs lib.mjs reset-password.mjs update-policy.mjs update-apply.mjs phone-drive.mjs phone-drive-lib.mjs VERSION.txt version-manifest.json; do
+for name in launcher.mjs lib.mjs reset-password.mjs update-policy.mjs update-apply.mjs phone-drive.mjs phone-drive-lib.mjs windows-startup.mjs unix-startup.mjs VERSION.txt version-manifest.json; do
   if [[ -f "$SOURCE/$name" ]]; then
     cp "$SOURCE/$name" "$HOME_DIR/program/$name"
   fi
 done
+mkdir -p "$HOME_DIR/program/unix"
 if [[ -f "$SOURCE/unix/uninstall.sh" ]]; then
   cp "$SOURCE/unix/uninstall.sh" "$HOME_DIR/program/uninstall.sh"
   chmod +x "$HOME_DIR/program/uninstall.sh"
+fi
+if [[ -f "$SOURCE/unix/set-startup.sh" ]]; then
+  cp "$SOURCE/unix/set-startup.sh" "$HOME_DIR/program/unix/set-startup.sh"
+  chmod +x "$HOME_DIR/program/unix/set-startup.sh"
 fi
 
 if [[ "${DRIVEBAY_SKIP_NODE:-}" != "1" ]]; then
@@ -222,6 +227,15 @@ EOF
 chmod +x "$BIN_DIR/drivebay"
 
 start_login() {
+  if [[ -x "$HOME_DIR/program/unix/set-startup.sh" ]]; then
+    bash "$HOME_DIR/program/unix/set-startup.sh" --mode login --home "$HOME_DIR" --install-dir "$HOME_DIR/program" --bin-dir "$BIN_DIR" >/dev/null || true
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      say "Drivebay starts when you log in to this Mac."
+    else
+      say "Drivebay starts when you log in."
+    fi
+    return
+  fi
   if [[ "$(uname -s)" == "Darwin" ]]; then
     plist="$HOME/Library/LaunchAgents/com.mesaandmoon.drivebay.plist"
     mkdir -p "$HOME/Library/LaunchAgents"
@@ -239,7 +253,7 @@ EOF
     launchctl bootout "gui/$(id -u)/com.mesaandmoon.drivebay" >/dev/null 2>&1 || true
     launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 || launchctl load "$plist" >/dev/null 2>&1 || true
     say "Drivebay starts when you log in to this Mac."
-  elif command -v systemctl >/dev/null 2>&1; then
+  elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-system-running >/dev/null 2>&1; then
     unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     mkdir -p "$unit_dir"
     cat > "$unit_dir/drivebay.service" <<EOF
@@ -259,20 +273,45 @@ EOF
     systemctl --user enable --now drivebay.service || true
     say "Drivebay starts when you log in (systemd user service)."
   else
-    say "No systemd user session was found. Start Drivebay with: $BIN_DIR/drivebay"
+    mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+    cat > "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/drivebay.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Drivebay
+Comment=Start Drivebay when I sign in
+Exec=$BIN_DIR/drivebay
+Terminal=false
+Hidden=false
+X-GNOME-Autostart-enabled=true
+EOF
+    say "Drivebay starts when you log in (desktop autostart)."
   fi
 }
 
-if [[ "${DRIVEBAY_SKIP_SERVICE:-}" != "1" ]]; then
+# First install: start at sign-in. On update, keep the user's off / login / service choice.
+if [[ "${DRIVEBAY_SKIP_SERVICE:-}" != "1" && "$existing" -eq 0 ]]; then
   start_login
 fi
 
 service_started=0
 if [[ "${DRIVEBAY_SKIP_SERVICE:-}" != "1" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    launchctl print "gui/$(id -u)/com.mesaandmoon.drivebay" >/dev/null 2>&1 && service_started=1
+    label="gui/$(id -u)/com.mesaandmoon.drivebay"
+    if launchctl print "$label" >/dev/null 2>&1; then
+      # A loaded login item is not the same as a running one. KeepAlive is off,
+      # so after "drivebay --stop" launchd leaves it stopped. Start it again.
+      if launchctl print "$label" 2>/dev/null | grep -Eq '^[[:space:]]*state = running'; then
+        service_started=1
+      elif launchctl kickstart "$label" >/dev/null 2>&1; then
+        service_started=1
+      fi
+    fi
   elif command -v systemctl >/dev/null 2>&1; then
-    systemctl --user is-active --quiet drivebay.service 2>/dev/null && service_started=1
+    if systemctl --user is-active --quiet drivebay.service 2>/dev/null; then
+      service_started=1
+    elif systemctl --user cat drivebay.service >/dev/null 2>&1 && systemctl --user start drivebay.service >/dev/null 2>&1; then
+      service_started=1
+    fi
   fi
 fi
 # The login item already starts Drivebay. Otherwise start it in the background so setup returns.
