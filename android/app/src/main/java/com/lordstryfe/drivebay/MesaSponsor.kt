@@ -306,8 +306,25 @@ object MesaSponsor {
         }
     }
 
+    fun currentSelfId(): String =
+        testSelfId ?: appContext?.getSharedPreferences("drivebay_mesa", android.content.Context.MODE_PRIVATE)?.getString("machineId", "").orEmpty()
+
+    /** Drop any pending or waiting join requests from [machineId] (for example after Forget or Remove access). */
+    fun clearPendingForMachine(machineId: String) {
+        if (machineId.isBlank()) return
+        pendingJoins.entries.removeIf { it.value.fromId == machineId }
+        val removed = synchronized(hostLock) {
+            loadHostLocked()
+            val ids = hostRequests.values.filter { it.machineId == machineId }.map { it.id }
+            for (id in ids) hostRequests.remove(id)
+            if (ids.isNotEmpty()) saveHostLocked()
+            ids
+        }
+        if (removed.isNotEmpty()) notifyClosed(removed)
+    }
+
     /** Device key registered for [fromId] in this phone's saved machine list, if it is there. */
-    private fun knownPublicKey(fromId: String): String? {
+    fun knownPublicKey(fromId: String): String? {
         testPeerPublicKey?.takeIf { it.isNotBlank() }?.let { return it }
         val context = appContext ?: return null
         val text = runCatching { CredentialVault(context).load("mesa-devices-cache") }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null

@@ -122,6 +122,20 @@ object MesaJoin {
         }.getOrDefault(false)
     }
 
+    fun verifyForgetSignature(publicKeyB64: String, fromId: String, peerId: String, issuedAt: String, signature: String): Boolean {
+        if (signature.isBlank() || fromId.isBlank() || peerId.isBlank() || issuedAt.isBlank()) return false
+        return runCatching {
+            val der = MesaVault.fromB64(publicKeyB64)
+            if (der.size < 32) return false
+            val pub = der.copyOfRange(der.size - 32, der.size)
+            val verifier = Ed25519Signer()
+            verifier.init(false, Ed25519PublicKeyParameters(pub, 0))
+            val msg = forgetMessage(fromId, peerId, issuedAt)
+            verifier.update(msg, 0, msg.size)
+            verifier.verifySignature(MesaVault.fromB64(signature))
+        }.getOrDefault(false)
+    }
+
     fun verifyApprovalSignature(publicKeyB64: String, approverId: String, joinerId: String, requestId: String, hostId: String, issuedAt: String, signature: String): Boolean {
         return runCatching {
             val der = MesaVault.fromB64(publicKeyB64)

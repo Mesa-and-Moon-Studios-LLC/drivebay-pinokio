@@ -131,20 +131,65 @@ object MesaReciprocal {
         val hostId = machine.optString("machineId")
         val vault = CredentialVault(context)
         val inbound = vault.load("link-$hostId").orEmpty()
-        val origin = originOf(machine)
+        val reciprocal = vault.load("reciprocal-$hostId").orEmpty()
+        val authToken = inbound.ifBlank { reciprocal }
+        val origin = originOf(machine) ?: savedOrigin(context, hostId)
+        notifyForget(context, hostId, origin, authToken)
+        forgetLocal(context, hostId)
+    }
+
+    /**
+     * Revokes a device's access to this phone, tells the other device to drop its link on a best-effort
+     * basis, and clears any local trust/link state for that device so the next Join asks for approval again.
+     */
+    fun removeAccess(context: Context, machine: JSONObject?, pair: PhonePair? = null) {
+        val targetId = machine?.optString("machineId").orEmpty().ifBlank { pair?.machineId.orEmpty() }
+        val vault = CredentialVault(context)
+        val origin = machine?.let { originOf(it) } ?: savedOrigin(context, targetId)
+        if (targetId.isNotBlank()) {
+            val inbound = vault.load("link-$targetId").orEmpty()
+            val reciprocal = vault.load("reciprocal-$targetId").orEmpty()
+            val authToken = inbound.ifBlank { reciprocal }
+            notifyForget(context, targetId, origin, authToken)
+            forgetLocal(context, targetId)
+        }
+        if (pair != null && pair.id.isNotBlank()) {
+            PhoneShareStore(context).revoke(pair.id)
+        }
+    }
+
+    private fun notifyForget(context: Context, targetId: String, origin: String?, authToken: String) {
+        if (origin.isNullOrBlank() || targetId.isBlank()) return
+        val vault = CredentialVault(context)
         val me = machineId(context)
         val privateKey = vault.load("mesa-machine-private").orEmpty()
-        val issuedAt = Instant.now().toString()
-        if (origin != null && me.isNotBlank() && privateKey.isNotBlank()) {
-            val body = JSONObject()
-                .put("fromId", me)
-                .put("peerId", hostId)
+        val body = JSONObject()
+        if (me.isNotBlank() && privateKey.isNotBlank()) {
+            val issuedAt = Instant.now().toString()
+            body.put("fromId", me)
+                .put("peerId", targetId)
                 .put("issuedAt", issuedAt)
-                .put("signature", MesaJoin.forgetSignature(privateKey, me, hostId, issuedAt))
-            if (inbound.isNotBlank()) body.put("token", inbound)
-            runCatching { postJson("$origin/api/link/forget", body.toString(), inbound) }
+                .put("signature", MesaJoin.forgetSignature(privateKey, me, targetId, issuedAt))
         }
-        forgetLocal(context, hostId)
+        if (authToken.isNotBlank()) body.put("token", authToken)
+        if (body.length() == 0) return
+        runCatching { postJson("$origin/api/link/forget", body.toString(), authToken) }
+    }
+
+    private fun savedOrigin(context: Context, machineId: String): String? {
+        if (machineId.isBlank()) return null
+        val fromVault = runCatching { CredentialVault(context).load("link-url-$machineId") }.getOrNull()
+        if (!fromVault.isNullOrBlank() && (fromVault.startsWith("http://") || fromVault.startsWith("https://"))) {
+            return fromVault.trimEnd('/')
+        }
+        val peers = savedPeers(context)
+        for (i in 0 until peers.length()) {
+            val row = peers.optJSONObject(i) ?: continue
+            if (row.optString("machineId") == machineId) {
+                originOf(row)?.let { return it }
+            }
+        }
+        return null
     }
 
     fun forgetLocal(context: Context, machineId: String) {
@@ -157,6 +202,7 @@ object MesaReciprocal {
             vault.forget("reciprocal-$machineId")
         }
         PhoneShareStore(context).revokeByMachineId(machineId)
+        MesaSponsor.clearPendingForMachine(machineId)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val arr = runCatching { JSONArray(prefs.getString(PEERS, "[]")) }.getOrElse { JSONArray() }
         val next = JSONArray()

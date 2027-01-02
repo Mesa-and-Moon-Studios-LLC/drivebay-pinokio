@@ -273,9 +273,12 @@ object MesaPanel {
                         setPadding(0, 8, 0, 8)
                     })
                 }
+                val accessPairs = PhoneShareStore(activity).pairs()
+                val listedIds = mutableSetOf<String>()
                 for (i in 0 until list.length()) {
                     val row = list.getJSONObject(i)
                     val id = row.optString("machineId")
+                    if (id.isNotBlank()) listedIds.add(id)
                     val isSelf = id == selfId
                     body.addView(TextView(activity).apply {
                         text = row.optString("displayName") + if (isSelf) " (this phone)" else ""
@@ -335,7 +338,7 @@ object MesaPanel {
                         body.addView(MaterialButton(activity).apply {
                             text = "Join"
                             isAllCaps = false
-                            setOnClickListener { joinMachine(activity, row, snap.wraps) }
+                            setOnClickListener { joinMachine(activity, row, snap.wraps) { render() } }
                         })
                     }
                     val rowActions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -364,10 +367,59 @@ object MesaPanel {
                             }
                         }
                     }
+                    if (MesaJoinUi.pairsForMachine(accessPairs, id).isNotEmpty()) {
+                        addRowAction("Remove access") {
+                            thread(name = "mesa-remove-access") {
+                                MesaReciprocal.removeAccess(activity, row)
+                                activity.runOnUiThread {
+                                    toast(activity, "Removed access for that device.")
+                                    dialog.dismiss()
+                                    showMachines(activity)
+                                }
+                            }
+                        }
+                    }
                     if (!asUser && row.optString("tailscaleHost").isNotBlank()) {
                         addRowAction("Remote access") { remoteAccessDialog(activity, row) }
                     }
                     if (rowActions.childCount > 0) body.addView(rowActions)
+                }
+                val unlistedAccess = MesaJoinUi.unlistedAccessPairs(accessPairs, listedIds)
+                if (unlistedAccess.isNotEmpty()) {
+                    body.addView(TextView(activity).apply {
+                        text = "Has access to this phone"
+                        textSize = 16f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setPadding(0, 32, 0, 4)
+                    })
+                    for (pair in unlistedAccess) {
+                        body.addView(TextView(activity).apply {
+                            text = PhonePairRules.label(pair.name)
+                            textSize = 15f
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            setPadding(0, 16, 0, 0)
+                        })
+                        body.addView(TextView(activity).apply {
+                            text = if (pair.scope == "full") "Full access" else "Shared folders"
+                            textSize = 12f
+                            alpha = 0.7f
+                            setPadding(0, 0, 0, 4)
+                        })
+                        body.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                            text = "Remove access"
+                            isAllCaps = false
+                            setOnClickListener {
+                                thread(name = "mesa-remove-access") {
+                                    MesaReciprocal.removeAccess(activity, null, pair)
+                                    activity.runOnUiThread {
+                                        toast(activity, "Removed access for " + PhonePairRules.label(pair.name) + ".")
+                                        dialog.dismiss()
+                                        showMachines(activity)
+                                    }
+                                }
+                            }
+                        })
+                    }
                 }
                 renderInvites(activity, body, snap, dialog)
                 renderPeople(activity, body, snap, dialog)
@@ -900,9 +952,8 @@ object MesaPanel {
     private fun hasOpenGrant(activity: Activity, machine: JSONObject): Boolean {
         val vault = CredentialVault(activity)
         val id = machine.optString("machineId")
-        if (machine.optString("type") == "phone") return false
-        if (vault.load("link-$id").isNullOrBlank()) return false
-        return vault.load("link-scope-$id").orEmpty() != "shares"
+        if (id.isBlank()) return false
+        return MesaJoinUi.hasOpenGrant(vault.load("link-$id"), vault.load("link-scope-$id"))
     }
 
     /** Open a machine this phone already holds a grant for in the full-screen browser. */
@@ -1721,7 +1772,7 @@ object MesaPanel {
         }
     }
 
-    private fun joinMachine(activity: Activity, machine: JSONObject, wraps: JSONArray) {
+    private fun joinMachine(activity: Activity, machine: JSONObject, wraps: JSONArray, onJoined: () -> Unit = {}) {
         val url = MesaCloud.connectionUrl(machine)
         if (url.isEmpty()) {
             toast(activity, "That machine has no Tailscale or LAN address.")
@@ -1729,7 +1780,7 @@ object MesaPanel {
         }
         val dek = loadDek(activity)
         if (dek == null) {
-            askJoinPassword(activity, wraps) { joinMachine(activity, machine, wraps) }
+            askJoinPassword(activity, wraps) { joinMachine(activity, machine, wraps, onJoined) }
             return
         }
         val origin = url.substringBefore("/dav").trimEnd('/')
@@ -1743,7 +1794,7 @@ object MesaPanel {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val waiting = android.app.AlertDialog.Builder(activity)
             .setTitle(machine.optString("displayName"))
-            .setMessage("Waiting for a trusted device on ${machine.optString("displayName")} to approve this phone. Open Drivebay Settings there, My devices, and tap Approve.")
+            .setMessage("Connecting\u2026")
             .setNegativeButton(android.R.string.cancel) { _, _ -> cancelled.set(true) }
             .setCancelable(false)
             .show()
@@ -1772,9 +1823,20 @@ object MesaPanel {
                 finish(asked?.optString("error")?.takeIf { it.isNotBlank() } ?: "That machine did not take the join request.")
                 return@thread
             }
+            val needsApproval = MesaJoinUi.needsApprovalWait(asked)
+            if (needsApproval && !cancelled.get()) {
+                activity.runOnUiThread {
+                    if (!cancelled.get() && waiting.isShowing) {
+                        waiting.setMessage("Waiting for a trusted device on ${machine.optString("displayName")} to approve this phone. Open Drivebay Settings there, My devices, and tap Approve.")
+                    }
+                }
+            }
+            var firstPoll = true
             val deadline = System.currentTimeMillis() + 10 * 60 * 1000
             while (!cancelled.get() && System.currentTimeMillis() < deadline) {
-                Thread.sleep(3000)
+                if (!firstPoll || needsApproval) Thread.sleep(3000)
+                firstPoll = false
+                if (cancelled.get()) break
                 val polled = postJson("$origin/api/link/poll", JSONObject().put("id", id).put("secret", secret).toString())
                 if (polled.first == 200) {
                     val answer = runCatching { JSONObject(polled.second) }.getOrNull()
@@ -1790,6 +1852,7 @@ object MesaPanel {
                     if (full) runCatching { MesaReciprocal.offerTo(activity, machine, token) }
                     activity.runOnUiThread {
                         waiting.dismiss()
+                        onJoined()
                         toast(activity, if (full) "Trusted. Opening all drives on this machine." else "Connected. Shared folders only.")
                         if (full && MesaReciprocal.needsAllFiles(activity)) promptAllFiles(activity)
                         openDrives(activity, machine)

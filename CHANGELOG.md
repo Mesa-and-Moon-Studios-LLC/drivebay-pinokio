@@ -2,6 +2,12 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.40.1 (not released)
+
+- Android 3.40.1 (versionCode 34001). Phone rows in My devices now show "Open drives" and "Forget" after a phone-to-phone join or reciprocal full grant, matching desktop rows every time the list is opened (and refreshing immediately when a join completes). Fixed a check in `hasOpenGrant` that previously returned false for all phone-type devices.
+- When joining a host that already trusts this phone (`granted: true`), Drivebay now shows a brief "Connecting…" dialog and opens drives right away instead of flashing the "Waiting for a trusted device ... tap Approve" message. That approval-wait message now appears only when `granted: false`.
+- Added "Remove access" on My devices rows for any device that holds inbound access to this phone, plus a "Has access to this phone" section for paired devices not in the account machine list. Removing access revokes the device's pair/token on this phone and notifies the peer via `/api/link/forget` (which now accepts a matching pair token, matching outbound link token, or Ed25519-signed forget request) so both sides drop trust and the next Join triggers the approval notification (Deny, Approve, Review) again.
+
 ## 3.40.0 (not released)
 
 - Nearby (AirDrop-style). A new Nearby button in Settings finds Drivebay phones next to you over Bluetooth LE, with no Wi-Fi or internet. Both phones advertise and scan the Drivebay service. They exchange a hello (machine id, name, device key, a fresh X25519 key), derive one session key, and seal every later message with AES-256-GCM.
