@@ -1,0 +1,4 @@
+Drivebay for Pinokio - 3.39.2
+
+Standalone Windows installer (no Pinokio, Node, or git).
+Full notes: README Changelog on GitHub.

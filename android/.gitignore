@@ -1,0 +1,21 @@
+# Build
+/.gradle/
+/build/
+/app/build/
+/local.properties
+*.iml
+.idea/
+
+# Signing material never belongs in git
+*.jks
+*.keystore
+keystore.properties
+*.keystore.properties
+
+# Packaged APKs (keep source; not binaries)
+/dist/
+*.apk
+*.ap_
+
+# Client Firebase config is local to a build. Never commit it.
+/app/src/main/assets/mesa-firebase.json

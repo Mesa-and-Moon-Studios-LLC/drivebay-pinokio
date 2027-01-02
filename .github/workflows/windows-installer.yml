@@ -1,0 +1,253 @@
+name: Installers (Windows, macOS, Linux)
+
+on:
+  pull_request:
+  push:
+    tags:
+      - "v*"
+  # scope macos-dmg builds the disk images and uploads them as artifacts.
+  # It does not publish a release. scope all also builds the Windows installer.
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "macos-dmg uploads disk images and does not publish a release. all also builds the Windows installer."
+        type: choice
+        options:
+          - macos-dmg
+          - all
+        default: macos-dmg
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.scope == 'all'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Port and account helper tests
+        run: node --test installer/port.test.mjs installer/account-leave.test.mjs installer/setup-save.test.mjs installer/script-install.test.mjs installer/pending-account.test.mjs installer/server-lock.test.mjs installer/document-routes.test.mjs installer/public-access.test.mjs installer/uninstall.test.mjs installer/android-app.test.mjs installer/android-client.test.mjs installer/byte-range.test.mjs installer/api-tokens.test.mjs installer/drivebay-skill.test.mjs installer/donate.test.mjs installer/reset-password.test.mjs installer/remote-actions.test.mjs installer/stop-all.test.mjs installer/update-policy.test.mjs installer/phone-drive.test.mjs installer/upload-fix.test.mjs installer/linked-machines.test.mjs installer/license.test.mjs installer/license-gating.test.mjs installer/license-gate.test.mjs installer/license-server.e2e.test.mjs installer/update-detect.test.mjs installer/nsis-limits.test.mjs
+
+      - name: Build production server
+        working-directory: app
+        env:
+          DRIVEBAY_STANDALONE: "1"
+        run: npm run build
+
+      - name: Copy PGLite runtime files
+        run: node installer/copy-pglite-assets.mjs
+
+      - name: Smoke test login page
+        run: node installer/smoke-test.mjs
+
+      - name: Build tray app
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw "csc.exe not found at $csc" }
+          & $csc /nologo /target:winexe /optimize+ /platform:anycpu /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /win32icon:installer\assets\drivebay.ico /out:installer\DrivebayTray.exe installer\tray\DrivebayTray.cs installer\tray\PhoneMount.cs installer\tray\PhoneMountLogic.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc failed ($LASTEXITCODE)" }
+
+      - name: Stage installer payload
+        run: node installer/stage.mjs
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $dest = "${env:ProgramFiles(x86)}\NSIS"
+          $makensis = Join-Path $dest "makensis.exe"
+          if (Test-Path $makensis) { exit 0 }
+          $zip = Join-Path $env:TEMP "nsis-3.11.zip"
+          curl.exe -fsSL -L -o $zip "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS download failed ($LASTEXITCODE)" }
+          $size = (Get-Item $zip).Length
+          if ($size -lt 1000000) { throw "NSIS download is too small ($size bytes)" }
+          $unpack = Join-Path $env:TEMP "nsis-3.11-unpack"
+          if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }
+          Expand-Archive -Path $zip -DestinationPath $unpack
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item -Path (Join-Path $unpack "nsis-3.11\*") -Destination $dest -Recurse -Force
+          if (-not (Test-Path $makensis)) { throw "makensis not found at $makensis" }
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $line = Get-Content -TotalCount 1 VERSION.txt
+          if ($line -notmatch '(\d+\.\d+(\.\d+)?)') { throw "VERSION.txt has no version" }
+          $version = $Matches[1]
+          $parts = @($version.Split('.')) + @('0','0','0')
+          $version4 = ($parts[0..3] -join '.')
+          $tag = "${{ github.ref_name }}"
+          if ($tag.StartsWith("v") -and $tag -ne "v$version") {
+            throw "Tag $tag does not match v$version from VERSION.txt"
+          }
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { throw "makensis not found at $makensis" }
+          New-Item -ItemType Directory -Force -Path installer\dist | Out-Null
+          Push-Location installer
+          try {
+            & $makensis "/DVERSION=$version" "/DVERSION4=$version4" "drivebay.nsi"
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          Get-ChildItem installer\dist
+
+      - name: Pack server archive
+        shell: pwsh
+        run: |
+          $dest = "installer\dist\drivebay-server-win-x64.zip"
+          if (Test-Path $dest) { Remove-Item $dest -Force }
+          Compress-Archive -Path "installer\staging\*" -DestinationPath $dest
+          Get-Item $dest | Select-Object FullName, Length
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drivebay-Setup
+          path: |
+            installer/dist/*.exe
+            installer/dist/*.zip
+          if-no-files-found: error
+
+  unix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Check tag matches VERSION.txt
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(head -n 1 VERSION.txt | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)"
+          test "${{ github.ref_name }}" = "v$version" || { echo "Tag ${{ github.ref_name }} does not match v$version"; exit 1; }
+          grep -q "\"latest\": \"$version\"" version-manifest.json || { echo "version-manifest.json latest is not $version"; exit 1; }
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Unix installer tests
+        run: node --test installer/update-policy.test.mjs installer/phone-drive.test.mjs installer/unix-install.test.mjs installer/upload-fix.test.mjs installer/linked-machines.test.mjs installer/macos-dmg.test.mjs installer/license.test.mjs installer/license-gating.test.mjs
+
+      - name: Build production server
+        working-directory: app
+        env:
+          DRIVEBAY_STANDALONE: "1"
+        run: npm run build
+
+      - name: Copy PGLite runtime files
+        run: node installer/copy-pglite-assets.mjs
+
+      - name: Linux linked-machine smoke
+        run: node installer/linked-linux-e2e.mjs
+
+      - name: Pack macOS and Linux archives
+        run: node installer/stage-unix.mjs all
+
+      - name: Upload Unix artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drivebay-Unix
+          path: |
+            installer/dist/drivebay-server-linux-x64.tar.gz
+            installer/dist/drivebay-server-linux-arm64.tar.gz
+            installer/dist/drivebay-server-darwin-arm64.tar.gz
+            installer/dist/drivebay-server-darwin-x64.tar.gz
+            version-manifest.json
+          if-no-files-found: error
+
+  # Wraps the darwin tarballs. Runs on pull requests and on workflow_dispatch so a
+  # disk image can be downloaded from the Actions artifact without publishing a release.
+  macos-dmg:
+    name: macOS disk image
+    needs: [unix]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Unix archives
+        uses: actions/download-artifact@v4
+        with:
+          name: Drivebay-Unix
+          path: unix-artifact
+
+      - name: Show Unix archives
+        run: find unix-artifact -type f -exec ls -lh {} +
+
+      - name: Package disk images
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          DRIVEBAY_DMG_REQUIRE_BOTH: "1"
+        run: bash installer/macos/package-dmg.sh unix-artifact
+
+      - name: Upload disk images
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drivebay-macOS-dmg
+          path: installer/dist/Drivebay-*.dmg
+          if-no-files-found: error
+
+  # One job creates the release after the builds pass, so the builds never race to create it.
+  # workflow_dispatch does not match this if, so a dry run cannot publish.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [installer, unix, macos-dmg]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: List release files
+        run: find release-files -type f -exec ls -l {} +
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Drivebay ${{ github.ref_name }}
+          body_path: installer/release-notes.txt
+          make_latest: "true"
+          files: |
+            release-files/**/*.exe
+            release-files/**/drivebay-server-win-x64.zip
+            release-files/**/drivebay-server-linux-x64.tar.gz
+            release-files/**/drivebay-server-linux-arm64.tar.gz
+            release-files/**/drivebay-server-darwin-arm64.tar.gz
+            release-files/**/drivebay-server-darwin-x64.tar.gz
+            release-files/**/Drivebay-*.dmg
+            release-files/**/version-manifest.json
+          fail_on_unmatched_files: true
