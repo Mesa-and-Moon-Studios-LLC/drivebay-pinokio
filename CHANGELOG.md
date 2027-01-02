@@ -2,6 +2,12 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.40.2 (not released)
+
+- Android 3.40.2 (versionCode 34002). When the host phone denies a join request (from the notification's Deny or from My devices), the phone that asked now stops waiting. Before, the joining phone kept showing "Waiting for a trusted device ... tap Approve" until it timed out. The host phone now remembers a denied request for about 10 minutes (saved with its join requests, across restarts), and the joining phone's poll gets "403 <host name> denied this request." The waiting box closes and a message says the request was denied.
+- The joining phone also stops waiting when the poll says the request is gone (409, missing: true), which is what a computer host answers after Deny, or after a request expires or is removed. It shows "That request expired or was removed. Ask again." This applies to joining from My devices, invited-user joins, assigned-machine auto joins, and Nearby joins over Bluetooth.
+- A denied request can no longer be approved afterwards. Asking again sends a new request, which waits for approval as usual.
+
 ## 3.40.1 (not released)
 
 - Android 3.40.1 (versionCode 34001). Phone rows in My devices now show "Open drives" and "Forget" after a phone-to-phone join or reciprocal full grant, matching desktop rows every time the list is opened (and refreshing immediately when a join completes). Fixed a check in `hasOpenGrant` that previously returned false for all phone-type devices.

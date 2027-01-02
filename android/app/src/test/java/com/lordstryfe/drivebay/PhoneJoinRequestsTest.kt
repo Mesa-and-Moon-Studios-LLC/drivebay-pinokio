@@ -84,13 +84,18 @@ class PhoneJoinRequestsTest {
         assertTrue(poll(id).let { it.status == 409 && body(it).optBoolean("missing") })
     }
 
-    @Test fun denyRemovesTheRequestAndPollSaysGone() {
+    @Test fun denyRemovesTheRequestAndPollSaysDenied() {
         val id = body(call("/api/link/request", request())).optString("id")
         assertEquals(null, MesaSponsor.denyLocal(id))
         assertEquals(0, MesaSponsor.localPendingJson().length())
         val gone = poll(id)
-        assertEquals(409, gone.status)
-        assertTrue(body(gone).optBoolean("missing"))
+        assertEquals(403, gone.status)
+        assertTrue(body(gone).optBoolean("denied"))
+        assertTrue(body(gone).optString("error").endsWith(" denied this request."))
+        // A wrong secret does not learn the denial.
+        assertTrue(body(poll(id, "dbp_" + "00".repeat(32))).optBoolean("missing"))
+        // Denying twice is refused.
+        assertTrue(MesaSponsor.denyLocal(id) != null)
         assertTrue(dir.snapshot().none { it.machineId == s23 })
         assertTrue(MesaSponsor.approveLocal(id, dir) != null)
     }
@@ -156,6 +161,71 @@ class PhoneJoinRequestsTest {
         assertEquals("SM-S918U1 is trying to join your network.", JoinRequestNotifier.message("SM-S918U1"))
         assertEquals("A device is trying to join your network.", JoinRequestNotifier.message(""))
         assertEquals(listOf("Deny", "Approve", "Review"), JoinRequestNotifier.ACTION_ORDER)
+    }
+
+    @Test fun deniedRequestSurvivesRestartAndExpiresAfterTenMinutes() {
+        val id = body(call("/api/link/request", request())).optString("id")
+        assertEquals(null, MesaSponsor.denyLocal(id))
+        MesaSponsor.forgetLoadedForTest()
+        assertEquals(403, poll(id).status)
+        assertTrue(body(poll(id)).optBoolean("denied"))
+        assertEquals(0, MesaSponsor.localPendingJson().length())
+        MesaSponsor.testNow = 1_000_000L + MesaSponsor.PENDING_TTL_MS
+        val gone = poll(id)
+        assertEquals(409, gone.status)
+        assertTrue(body(gone).optBoolean("missing"))
+    }
+
+    @Test fun deniedRequestCannotBeApprovedAfterwards() {
+        val id = body(call("/api/link/request", request())).optString("id")
+        assertEquals(null, MesaSponsor.denyLocal(id))
+        assertTrue(MesaSponsor.approveLocal(id, dir) != null)
+        assertTrue(dir.snapshot().none { it.machineId == s23 })
+        assertEquals(403, poll(id).status)
+    }
+
+    @Test fun joinerCanAskAgainAfterADenialAndGetsANewWaitingRequest() {
+        val first = body(call("/api/link/request", request())).optString("id")
+        assertEquals(null, MesaSponsor.denyLocal(first))
+        val secondSecret = "dbp_" + "34".repeat(32)
+        val again = body(call("/api/link/request", request(secret = secondSecret)))
+        assertFalse(again.optBoolean("granted"))
+        val second = again.optString("id")
+        assertTrue(first != second)
+        assertEquals(1, MesaSponsor.localPendingJson().length())
+        assertEquals(second, MesaSponsor.localPendingJson().getJSONObject(0).optString("id"))
+        assertEquals(403, poll(first).status)
+    }
+
+    @Test fun approveFromNotificationPathSetsTokenThatPollCollects() {
+        // The notification Approve action calls MesaSponsor.approveLocal(id), same as My devices.
+        // On a phone the attached app context saves the pair; in JVM tests the pair directory is passed in.
+        val notified = mutableListOf<String>()
+        val closed = mutableListOf<String>()
+        MesaSponsor.onNewHostRequest = { notified.add(it.id) }
+        MesaSponsor.onHostRequestClosed = { closed.add(it) }
+        val id = body(call("/api/link/request", request())).optString("id")
+        assertEquals(listOf(id), notified)
+        assertEquals(null, MesaSponsor.approveLocal(id, dir))
+        assertEquals(listOf(id), closed)
+        val stored = MesaSponsor.localRequest(id)
+        assertTrue(stored != null && stored.approved && stored.token.isNotBlank())
+        assertEquals(0, MesaSponsor.localPendingJson().length())
+        val collected = poll(id)
+        assertEquals(200, collected.status)
+        assertEquals(stored!!.token, body(collected).optString("token"))
+        assertEquals("full", body(collected).optString("scope"))
+        assertTrue(dir.snapshot().any { it.machineId == s23 && it.scope == "full" })
+    }
+
+    @Test fun joinerStopsPollingOnDeniedOrMissing() {
+        assertEquals("SM-S918U1 denied this request.", MesaJoinUi.pollStopMessage(403, """{"error":"SM-S918U1 denied this request.","denied":true}""", "SM-S918U1"))
+        assertEquals("SM-S918U1 denied this request.", MesaJoinUi.pollStopMessage(403, """{"denied":true}""", "SM-S918U1"))
+        assertEquals(MesaJoinUi.EXPIRED_MESSAGE, MesaJoinUi.pollStopMessage(409, """{"error":"That approval request is gone.","missing":true}""", "SM-S918U1"))
+        assertEquals(null, MesaJoinUi.pollStopMessage(409, """{"error":"This machine has not approved that request yet."}""", "SM-S918U1"))
+        assertEquals(null, MesaJoinUi.pollStopMessage(403, """{"error":"Pairing is only accepted from Tailscale, LAN, or this machine."}""", "SM-S918U1"))
+        assertEquals(null, MesaJoinUi.pollStopMessage(200, """{"token":"db_x","scope":"full"}""", "SM-S918U1"))
+        assertEquals(null, MesaJoinUi.pollStopMessage(0, "", "SM-S918U1"))
     }
 
     private class MemoryPairs(private var items: MutableList<PhonePair>) : PhonePairDirectory {

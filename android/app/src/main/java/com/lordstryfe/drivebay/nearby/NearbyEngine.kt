@@ -1,6 +1,7 @@
 package com.lordstryfe.drivebay.nearby
 
 import android.content.Context
+import com.lordstryfe.drivebay.MesaJoinUi
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -283,6 +284,7 @@ object NearbyEngine {
         val body = runCatching { JSONObject(String(resp.body, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
         val out = JSONObject().put("t", "poll-result").put("status", resp.status)
             .put("missing", body.optBoolean("missing")).put("scope", body.optString("scope"))
+            .put("denied", body.optBoolean("denied")).put("error", body.optString("error"))
         val token = body.optString("token")
         if (resp.status == 200 && token.isNotBlank()) {
             // The token only travels sealed with the session key.
@@ -298,7 +300,8 @@ object NearbyEngine {
 
     private fun onPollResult(s: Session, o: JSONObject) {
         val peer = s.peerHello ?: return
-        if (o.optInt("status") == 409 && o.optBoolean("missing")) { s.polling = false; say("That join request was denied or is gone."); return }
+        val stopped = MesaJoinUi.pollStopMessage(o.optInt("status"), o.toString(), peer.name)
+        if (stopped != null) { s.polling = false; say(stopped); return }
         if (o.optInt("status") != 200) return
         val sealed = NearbyB64.dec(o.optString("token")) ?: return
         val token = NearbyCrypto.open(s.key!!, sealed)?.toString(Charsets.UTF_8) ?: return

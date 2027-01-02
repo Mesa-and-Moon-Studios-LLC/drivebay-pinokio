@@ -138,8 +138,10 @@ object MesaSponsor {
         val secret: String,
         val at: Long,
         val token: String = "",
+        /** Denied by this phone (3.40.2). Kept ~10 minutes so the joiner's poll can learn it was denied. */
+        val denied: Boolean = false,
     ) {
-        val approved: Boolean get() = token.isNotBlank()
+        val approved: Boolean get() = token.isNotBlank() && !denied
         fun expired(now: Long): Boolean = now - at >= PENDING_TTL_MS
     }
 
@@ -196,6 +198,7 @@ object MesaSponsor {
                 secret = row.optString("secret"),
                 at = row.optLong("at"),
                 token = row.optString("token"),
+                denied = row.optBoolean("denied"),
             )
         }
     }
@@ -210,7 +213,8 @@ object MesaSponsor {
                     .put("machineId", row.machineId)
                     .put("secret", row.secret)
                     .put("at", row.at)
-                    .put("token", row.token),
+                    .put("token", row.token)
+                    .put("denied", row.denied),
             )
         }
         val text = array.toString()
@@ -235,7 +239,7 @@ object MesaSponsor {
         loadHostLocked()
         val dropped = pruneHostLocked(now())
         notifyClosed(dropped)
-        hostRequests.values.filter { !it.approved }
+        hostRequests.values.filter { !it.approved && !it.denied }
     }
 
     /** Same shape as a row from a computer's /api/link/pending, marked as living on this phone. */
@@ -271,7 +275,7 @@ object MesaSponsor {
             loadHostLocked()
             pruneHostLocked(now())
             val row = hostRequests[id]
-            if (row == null || row.approved) return "That approval request is gone."
+            if (row == null || row.approved || row.denied) return "That approval request is gone."
             val token = issueFullGrant(row.name, row.machineId, pairs)
             hostRequests[id] = row.copy(token = token)
             saveHostLocked()
@@ -281,13 +285,17 @@ object MesaSponsor {
         return null
     }
 
+    /**
+     * Deny a request waiting on this phone. The row is kept (marked denied, from now, for ~10 minutes)
+     * so the joiner's next poll learns it was denied instead of waiting until it times out.
+     */
     fun denyLocal(id: String): String? {
         synchronized(hostLock) {
             loadHostLocked()
             pruneHostLocked(now())
             val row = hostRequests[id]
-            if (row == null || row.approved) return "That approval request is gone."
-            hostRequests.remove(id)
+            if (row == null || row.approved || row.denied) return "That approval request is gone."
+            hostRequests[id] = row.copy(denied = true, at = now(), token = "")
             saveHostLocked()
         }
         notifyClosed(listOf(id))
@@ -310,6 +318,9 @@ object MesaSponsor {
         testSelfId ?: appContext?.getSharedPreferences("drivebay_mesa", android.content.Context.MODE_PRIVATE)?.getString("machineId", "").orEmpty()
 
     /** Drop any pending or waiting join requests from [machineId] (for example after Forget or Remove access). */
+    /** This phone's display name, as it registers with the account (the phone model). */
+    fun hostName(): String = runCatching { android.os.Build.MODEL }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "This phone"
+
     fun clearPendingForMachine(machineId: String) {
         if (machineId.isBlank()) return
         pendingJoins.entries.removeIf { it.value.fromId == machineId }
@@ -373,7 +384,7 @@ object MesaSponsor {
                 loadHostLocked()
                 val dropped = pruneHostLocked(now).toMutableList()
                 // A newer request from the same machine replaces its earlier waiting one.
-                val older = hostRequests.values.filter { !it.approved && it.machineId == fromId }.map { it.id }
+                val older = hostRequests.values.filter { !it.approved && !it.denied && it.machineId == fromId }.map { it.id }
                 for (id in older) hostRequests.remove(id)
                 dropped += older
                 while (hostRequests.size >= MAX_PENDING) {
@@ -397,7 +408,7 @@ object MesaSponsor {
             loadHostLocked()
             pruneHostLocked(now)
             // The joiner is trusted now, so any earlier waiting request from it is settled.
-            val older = hostRequests.values.filter { !it.approved && it.machineId == fromId }.map { it.id }
+            val older = hostRequests.values.filter { !it.approved && !it.denied && it.machineId == fromId }.map { it.id }
             for (old in older) hostRequests.remove(old)
             if (older.isNotEmpty()) saveHostLocked()
             notifyClosed(older)
@@ -421,6 +432,10 @@ object MesaSponsor {
             if (dropped.isNotEmpty()) notifyClosed(dropped)
             val stored = hostRequests[id]
                 ?: return@synchronized jsonResponse(409, """{"error":"That approval request is gone.","missing":true}""")
+            if (stored.denied) {
+                if (stored.secret != secret) return@synchronized jsonResponse(409, """{"error":"That approval request is gone.","missing":true}""")
+                return@synchronized jsonResponse(403, JSONObject().put("error", hostName() + " denied this request.").put("denied", true).toString())
+            }
             if (!stored.approved || stored.secret != secret) {
                 return@synchronized jsonResponse(409, """{"error":"This machine has not approved that request yet."}""")
             }

@@ -37,4 +37,20 @@ object MesaJoinUi {
      */
     fun unlistedAccessPairs(pairs: List<PhonePair>, listedMachineIds: Set<String>): List<PhonePair> =
         pairs.filter { it.machineId.isBlank() || it.machineId !in listedMachineIds }
+
+    const val EXPIRED_MESSAGE = "That request expired or was removed. Ask again."
+
+    /**
+     * Message to show when a join poll means the request will never be approved, or null to keep polling.
+     * Denied: 403 with denied:true (phone host, 3.40.2). Gone: 409 with missing:true (denied on a computer, expired, removed).
+     */
+    fun pollStopMessage(status: Int, body: String, hostName: String): String? {
+        val json = runCatching { org.json.JSONObject(body.ifBlank { "{}" }) }.getOrNull() ?: return null
+        if (status == 403 && json.optBoolean("denied")) {
+            val error = json.optString("error")
+            return error.ifBlank { hostName.ifBlank { "That device" } + " denied this request." }
+        }
+        if (status == 409 && json.optBoolean("missing")) return EXPIRED_MESSAGE
+        return null
+    }
 }

@@ -1703,6 +1703,11 @@ object MesaPanel {
                 val (origin, requestId, secret) = asked
                 for (attempt in 0 until 4) {
                     val polled = postJson("$origin/api/link/poll", JSONObject().put("id", requestId).put("secret", secret).toString())
+                    if (MesaJoinUi.pollStopMessage(polled.first, polled.second, machine.optString("displayName")) != null) {
+                        vault.save("link-pending-$id", "")
+                        vault.save("link-pending-secret-$id", "")
+                        break
+                    }
                     if (polled.first == 200) {
                         val answer = runCatching { JSONObject(polled.second) }.getOrNull()
                         val token = answer?.optString("token").orEmpty()
@@ -1754,6 +1759,15 @@ object MesaPanel {
             while (!cancelled.get() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(3000)
                 val polled = postJson("$origin/api/link/poll", JSONObject().put("id", id).put("secret", secret).toString())
+                val stopped = MesaJoinUi.pollStopMessage(polled.first, polled.second, machine.optString("displayName"))
+                if (stopped != null) {
+                    val hostId = machine.optString("machineId")
+                    CredentialVault(activity).save("link-pending-$hostId", "")
+                    CredentialVault(activity).save("link-pending-secret-$hostId", "")
+                    finish(stopped)
+                    activity.runOnUiThread { showMachines(activity) }
+                    return@thread
+                }
                 if (polled.first == 200) {
                     val answer = runCatching { JSONObject(polled.second) }.getOrNull()
                     val token = answer?.optString("token").orEmpty()
@@ -1838,6 +1852,12 @@ object MesaPanel {
                 firstPoll = false
                 if (cancelled.get()) break
                 val polled = postJson("$origin/api/link/poll", JSONObject().put("id", id).put("secret", secret).toString())
+                val stopped = MesaJoinUi.pollStopMessage(polled.first, polled.second, machine.optString("displayName"))
+                if (stopped != null) {
+                    finish(stopped)
+                    activity.runOnUiThread { onJoined() }
+                    return@thread
+                }
                 if (polled.first == 200) {
                     val answer = runCatching { JSONObject(polled.second) }.getOrNull()
                     val token = answer?.optString("token").orEmpty()
