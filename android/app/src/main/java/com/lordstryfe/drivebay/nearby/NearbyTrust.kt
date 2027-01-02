@@ -224,4 +224,25 @@ object NearbyTrust {
         BAD_SIGNATURE -> "bad signature"
         else -> reason
     }
+
+    /**
+     * Every Nearby file transfer (LAN, BLE, NearbyFast) MUST go through offer -> Accept first (3.40.7).
+     * Never silently push files without the receiver confirming.
+     */
+    fun requiresOfferBeforeTransfer(sizeBytes: Long, transport: String): Boolean = true
+
+    /**
+     * Receiver confirmation check (3.40.7): a transfer is only complete when the receiver
+     * returns file-done with the exact expected byte size and SHA-256 hash.
+     */
+    fun isVerifiedFileDone(
+        doneSize: Long?,
+        doneSha256: String?,
+        expectedSize: Long,
+        expectedSha256: String,
+    ): Boolean {
+        if (doneSize == null || doneSha256.isNullOrBlank()) return false
+        if (expectedSize < 0 || expectedSha256.isBlank()) return false
+        return doneSize == expectedSize && doneSha256.equals(expectedSha256, ignoreCase = true)
+    }
 }

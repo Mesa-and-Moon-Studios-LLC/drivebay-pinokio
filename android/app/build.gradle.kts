@@ -11,8 +11,8 @@ android {
         applicationId = "com.mesaandmoon.drivebay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34006
-        versionName = "3.40.6"
+        versionCode = 34007
+        versionName = "3.40.7"
         // Build time in seconds. A license's "updates until" date is compared with this.
         buildConfigField("long", "BUILD_TS_SECONDS", "${System.currentTimeMillis() / 1000L}L")
     }

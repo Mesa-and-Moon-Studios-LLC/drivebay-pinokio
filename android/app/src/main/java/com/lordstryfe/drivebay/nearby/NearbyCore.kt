@@ -5,6 +5,7 @@ import com.lordstryfe.drivebay.PhoneShareAuth
 import org.json.JSONObject
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 
 /**
@@ -42,6 +43,9 @@ class NearbyCore(
     private val onPeerIdentified: (linkKey: String, peerId: String) -> Unit = { _, _ -> },
     private val onDupDrop: (linkKey: String, peerId: String) -> Unit = { _, _ -> },
 ) {
+    data class OfferAnswer(val accept: Boolean, val lanHosts: List<String> = emptyList(), val lanPort: Int = 0)
+    data class FileDone(val xfer: Int, val size: Long, val sha256: String)
+
     class Incoming(val xfer: Int, val name: String, val size: Long, val sha: String, val count: Int, val via: String) {
         val parts = HashMap<Int, ByteArray>()
         var got = 0L
@@ -80,13 +84,33 @@ class NearbyCore(
         val incoming = HashMap<Int, Incoming>()
         val offers = HashMap<String, Incoming>()
         val answers = ConcurrentHashMap<Int, Boolean>()
+        val offerAnswers = ConcurrentHashMap<Int, OfferAnswer>()
         val doneSignals = ConcurrentHashMap<Int, CountDownLatch>()
+        val doneResults = ConcurrentHashMap<Int, FileDone>()
+        val lanServers = ConcurrentHashMap<Int, ServerSocket>()
         val lock = Any()
     }
 
     val sessions = ConcurrentHashMap<String, Session>()
 
     fun session(linkKey: String): Session? = sessions[linkKey]
+
+    /**
+     * Record a receiver's file-done confirmation on [s] and wake any waiting sender (3.40.7).
+     */
+    fun recordFileDone(s: Session, xfer: Int, size: Long, sha256: String) {
+        s.doneResults[xfer] = FileDone(xfer, size, sha256)
+        s.doneSignals[xfer]?.countDown()
+    }
+
+    /**
+     * True ONLY when [s] has received a file-done for [xfer] whose size and sha256 match
+     * what the sender transmitted (3.40.7). Missing or mismatched confirmation is a failure.
+     */
+    fun verifyTransferConfirmation(s: Session, xfer: Int, expectedSize: Long, expectedSha256: String): Boolean {
+        val done = s.doneResults[xfer] ?: return false
+        return NearbyTrust.isVerifiedFileDone(done.size, done.sha256, expectedSize, expectedSha256)
+    }
 
     /** Return the best live session for [machineId], preferring an authenticated one (3.40.6). */
     fun sessionForPeer(machineId: String): Session? {
@@ -166,6 +190,8 @@ class NearbyCore(
         if (removed != null) {
             removed.polling = false
             removed.doneSignals.values.forEach { it.countDown() }
+            removed.lanServers.values.forEach { runCatching { it.close() } }
+            removed.lanServers.clear()
             log("close $key peer=${shortId(removed.peerHello?.machineId.orEmpty())}")
             onChanged()
         }
@@ -178,6 +204,8 @@ class NearbyCore(
         for (s in all) {
             s.polling = false
             s.doneSignals.values.forEach { it.countDown() }
+            s.lanServers.values.forEach { runCatching { it.close() } }
+            s.lanServers.clear()
             runCatching { s.link.close() }
         }
         if (all.isNotEmpty()) {

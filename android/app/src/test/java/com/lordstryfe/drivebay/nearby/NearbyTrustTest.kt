@@ -87,4 +87,19 @@ class NearbyTrustTest {
         assertTrue(NearbyTrust.matchesPeerPrefix(longId, prefix))
         assertFalse(NearbyTrust.matchesPeerPrefix("phone-d000000000", prefix))
     }
+
+    @Test fun everyTransportRequiresOfferAndVerifiedFileDone() {
+        // Every transport and size (including > 512 KB LAN) requires offer/accept first.
+        assertTrue(NearbyTrust.requiresOfferBeforeTransfer(841_399L, "lan"))
+        assertTrue(NearbyTrust.requiresOfferBeforeTransfer(841_399L, "ble"))
+        assertTrue(NearbyTrust.requiresOfferBeforeTransfer(841_399L, "nearby"))
+
+        // Missing, size-mismatched, or hash-mismatched file-done must fail verification.
+        val sha = "abc123def456"
+        assertFalse(NearbyTrust.isVerifiedFileDone(null, null, 841_399L, sha))
+        assertFalse(NearbyTrust.isVerifiedFileDone(841_399L, "", 841_399L, sha))
+        assertFalse(NearbyTrust.isVerifiedFileDone(841_398L, sha, 841_399L, sha))
+        assertFalse(NearbyTrust.isVerifiedFileDone(841_399L, "wronghash", 841_399L, sha))
+        assertTrue(NearbyTrust.isVerifiedFileDone(841_399L, sha, 841_399L, sha))
+    }
 }

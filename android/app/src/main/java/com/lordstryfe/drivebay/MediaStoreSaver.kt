@@ -15,7 +15,12 @@ import java.io.FileInputStream
 object MediaStoreSaver {
     const val FOLDER = "Drivebay"
 
-    fun save(context: Context, temp: File, displayName: String, mime: String?): Uri {
+    data class SavedFile(val uri: Uri, val displayPath: String)
+
+    fun save(context: Context, temp: File, displayName: String, mime: String?): Uri =
+        saveWithPath(context, temp, displayName, mime).uri
+
+    fun saveWithPath(context: Context, temp: File, displayName: String, mime: String?): SavedFile {
         val safe = DownloadNames.safeFileName(displayName)
         val type = DownloadOpen.mimeType(safe, mime).let { typed ->
             if (typed != DownloadOpen.OCTET) typed else guessMime(safe)
@@ -27,7 +32,7 @@ object MediaStoreSaver {
         }
     }
 
-    private fun saveMediaStore(context: Context, temp: File, name: String, mime: String): Uri {
+    private fun saveMediaStore(context: Context, temp: File, name: String, mime: String): SavedFile {
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val relative = Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER + "/"
@@ -45,7 +50,11 @@ object MediaStoreSaver {
             } ?: error("Could not write Downloads/Drivebay/$unique")
             val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
-            return uri
+            // Trigger MediaScanner so images/videos in Downloads/Drivebay also show up in Gallery.
+            val realPath = queryDataPath(context, uri)
+                ?: File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "$FOLDER/$unique").absolutePath
+            runCatching { MediaScannerConnection.scanFile(context, arrayOf(realPath), arrayOf(mime), null) }
+            return SavedFile(uri, "Downloads/$FOLDER/$unique")
         } catch (err: Exception) {
             resolver.delete(uri, null, null)
             throw err
@@ -53,13 +62,21 @@ object MediaStoreSaver {
     }
 
     @Suppress("DEPRECATION")
-    private fun saveLegacy(context: Context, temp: File, name: String, mime: String): Uri {
+    private fun queryDataPath(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun saveLegacy(context: Context, temp: File, name: String, mime: String): SavedFile {
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), FOLDER)
         if (!dir.exists() && !dir.mkdirs()) error("Could not create Downloads/Drivebay")
         val dest = uniqueFile(dir, name)
         FileInputStream(temp).use { input -> dest.outputStream().use { input.copyTo(it) } }
         MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
-        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
+        return SavedFile(uri, "Downloads/$FOLDER/${dest.name}")
     }
 
     private fun uniqueDisplayName(context: Context, collection: Uri, relative: String, name: String): String {

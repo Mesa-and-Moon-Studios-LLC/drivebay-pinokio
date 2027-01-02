@@ -526,4 +526,89 @@ class NearbyCoreTest {
         assertEquals("reply from s23 to s25", String(receivedChunks["s25"]!![0]!!))
         assertTrue(receivedDone.any { it.first == "s23" && it.second == 2 })
     }
+
+    @Test fun lanSendWithoutVerifiedFileDoneCountsAsFailureAndOver512KbRequiresOfferAccept() {
+        val s25Key = newKey()
+        val s23Key = newKey()
+        val s25Store = FakeStore("phone-19", "SM-S938U1", s25Key).apply {
+            joined += "phone-d0"
+            inboundScopes["phone-d0"] = "full"
+            devicesCacheJson = cacheJson("phone-d0" to s23Key.pub)
+        }
+        val s23Store = FakeStore("phone-d0", "SM-S918U1", s23Key).apply {
+            joined += "phone-19"
+            inboundScopes["phone-19"] = "full"
+            devicesCacheJson = cacheJson("phone-19" to s25Key.pub)
+        }
+
+        val largeSize = 841_399L // > 512 KB (same size as real screenshot from 3.40.6 test)
+        val expectedSha = NearbyCrypto.hex(NearbyCrypto.sha256("screenshot-841kb".toByteArray()))
+        var receiverSawOffer = false
+        var senderSawLanAccept = false
+
+        lateinit var s25: NearbyCore
+        lateinit var s23: NearbyCore
+
+        s25 = NearbyCore(s25Store, log = {}, onAppMessage = { s, t, o ->
+            if (t == "file-offer") {
+                receiverSawOffer = true
+                assertEquals(largeSize, o.optLong("size"))
+                // Receiver accepts and advertises its ephemeral LAN socket info.
+                s25.sendSealed(s, JSONObject()
+                    .put("t", "file-answer")
+                    .put("xfer", o.optInt("xfer"))
+                    .put("accept", true)
+                    .put("lanPort", 45123)
+                    .put("lanHosts", JSONArray().put("192.168.1.50")))
+            }
+        })
+        s23 = NearbyCore(s23Store, log = {}, onAppMessage = { s, t, o ->
+            when (t) {
+                "file-answer" -> {
+                    val hosts = mutableListOf<String>()
+                    val arr = o.optJSONArray("lanHosts")
+                    if (arr != null) for (i in 0 until arr.length()) hosts += arr.optString(i)
+                    s.offerAnswers[o.optInt("xfer")] = NearbyCore.OfferAnswer(o.optBoolean("accept"), hosts, o.optInt("lanPort"))
+                    senderSawLanAccept = o.optBoolean("accept") && o.optInt("lanPort") == 45123
+                }
+                "file-done" -> {
+                    s23.recordFileDone(s, o.optInt("xfer"), o.optLong("size", -1L), o.optString("sha256", ""))
+                }
+            }
+        })
+
+        val wire = Wire(s25, s23, "c:s23", "p:s25")
+        wire.openBoth()
+        drainAll(wire)
+
+        val s23Sess = s23.sessionForPeer("phone-19")!!
+        val s25Sess = s25.sessionForPeer("phone-d0")!!
+        assertTrue(s23Sess.mutual)
+        assertTrue(s25Sess.mutual)
+
+        // 1. Over-512KB send goes through offer -> accept (including LAN details in answer).
+        assertTrue(NearbyTrust.requiresOfferBeforeTransfer(largeSize, "lan"))
+        s23.sendSealed(s23Sess, JSONObject().put("t", "file-offer").put("xfer", 7)
+            .put("name", "Screenshot_841KB.jpg").put("size", largeSize).put("sha256", expectedSha)
+            .put("count", NearbyChunks.count(largeSize)).put("via", "lan-or-ble"))
+        drainAll(wire)
+        assertTrue("receiver must see offer for >512 KB file", receiverSawOffer)
+        assertTrue("sender must receive accept with LAN port", senderSawLanAccept)
+
+        // 2. Before receiver sends file-done, LAN transfer MUST count as failed / unconfirmed.
+        assertFalse("LAN send without receiver file-done must fail",
+            s23.verifyTransferConfirmation(s23Sess, 7, largeSize, expectedSha))
+
+        // 3. A file-done with wrong size or wrong hash MUST also fail.
+        s25.sendSealed(s25Sess, JSONObject().put("t", "file-done").put("xfer", 7).put("size", 100L).put("sha256", expectedSha))
+        drainAll(wire)
+        assertFalse("LAN send with wrong size in file-done must fail",
+            s23.verifyTransferConfirmation(s23Sess, 7, largeSize, expectedSha))
+
+        // 4. Only a file-done with exact matching size AND sha256 confirms success.
+        s25.sendSealed(s25Sess, JSONObject().put("t", "file-done").put("xfer", 7).put("size", largeSize).put("sha256", expectedSha))
+        drainAll(wire)
+        assertTrue("LAN send with verified file-done(size, sha256) must succeed",
+            s23.verifyTransferConfirmation(s23Sess, 7, largeSize, expectedSha))
+    }
 }
