@@ -798,9 +798,11 @@ object NearbyEngine {
             return false
         }
         val tmp = File.createTempFile("nearby", ".bin", c.cacheDir)
+        val saved: MediaStoreSaver.SavedFile
         try {
             tmp.writeBytes(data)
-            val saved = MediaStoreSaver.saveWithPath(c, tmp, inc.name, null)
+            // Saved without scanning; the scan happens after the receive-time stamp below (3.40.8).
+            saved = MediaStoreSaver.saveWithPath(c, tmp, inc.name, null, scan = false)
             NearbyLog.add("recv-done ${s.link.key} xfer=${inc.xfer} size=${data.size} path=${saved.displayPath}")
             say("Saved " + inc.name + " from " + (s.peerHello?.name ?: "a nearby device") + " to " + saved.displayPath + ".")
         } catch (e: Exception) {
@@ -809,6 +811,15 @@ object NearbyEngine {
             return false
         } finally { tmp.delete() }
         core.sendSealed(s, JSONObject().put("t", "file-done").put("xfer", inc.xfer).put("size", data.size).put("sha256", actualSha))
+        // 3.40.8: stamp the receive time only after verification and after file-done went out.
+        val receivedAt = System.currentTimeMillis()
+        val stamp = runCatching { MediaStoreSaver.stampReceived(c, saved, receivedAt) }
+            .getOrElse { e ->
+                // Fail soft: keep the file, make sure it is still indexed, and log why.
+                saved.filePath?.let { p -> runCatching { android.media.MediaScannerConnection.scanFile(c, arrayOf(p), saved.mime?.let { m -> arrayOf(m) }, null) } }
+                "name=${saved.displayPath.substringAfterLast('/')} failed:${e.javaClass.simpleName}:${e.message}"
+            }
+        NearbyLog.add("recv-timestamp ${s.link.key} xfer=${inc.xfer} $stamp")
         return true
     }
 

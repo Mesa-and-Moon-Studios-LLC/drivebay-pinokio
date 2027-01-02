@@ -11,8 +11,8 @@ android {
         applicationId = "com.mesaandmoon.drivebay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34007
-        versionName = "3.40.7"
+        versionCode = 34008
+        versionName = "3.40.8"
         // Build time in seconds. A license's "updates until" date is compared with this.
         buildConfigField("long", "BUILD_TS_SECONDS", "${System.currentTimeMillis() / 1000L}L")
     }
@@ -40,6 +40,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.activity:activity-ktx:1.9.2")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
