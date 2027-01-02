@@ -377,4 +377,153 @@ class NearbyCoreTest {
         assertTrue(second.closed)
         assertTrue(logs.any { it.contains("dup-drop reason=existing-authenticated") })
     }
+
+    @Test fun rotatingMacsConvergeOnSingleSharedLinkAndNoRedialWhileAuthenticated() {
+        val s25Key = newKey()
+        val s23Key = newKey()
+        val s25Store = FakeStore("phone-19-s25-full-id", "SM-S938U1", s25Key).apply {
+            joined += "phone-d0-s23-full-id"
+            inboundScopes["phone-d0-s23-full-id"] = "full"
+            devicesCacheJson = cacheJson("phone-d0-s23-full-id" to s23Key.pub)
+        }
+        val s23Store = FakeStore("phone-d0-s23-full-id", "SM-S918U1", s23Key).apply {
+            joined += "phone-19-s25-full-id"
+            inboundScopes["phone-19-s25-full-id"] = "full"
+            devicesCacheJson = cacheJson("phone-19-s25-full-id" to s25Key.pub)
+        }
+        var clock = 4_000_000L
+        val s25Logs = mutableListOf<String>()
+        val s23Logs = mutableListOf<String>()
+        val s25 = NearbyCore(s25Store, log = { s25Logs += it }, now = { clock })
+        val s23 = NearbyCore(s23Store, log = { s23Logs += it }, now = { clock })
+
+        val s23AdvPrefix = NearbyTrust.parseAdvertisedIdPrefix(NearbyTrust.idPrefixForAdvertise(s23Store.id))
+        val s25AdvPrefix = NearbyTrust.parseAdvertisedIdPrefix(NearbyTrust.idPrefixForAdvertise(s25Store.id))
+
+        // Before connecting: only smaller ID (S25) dials; larger ID (S23) does not dial.
+        assertTrue(NearbyTrust.shouldDialAsCentral(s25Store.id, s23AdvPrefix, s25.hasLiveSessionForPrefix(s23AdvPrefix)))
+        assertFalse(NearbyTrust.shouldDialAsCentral(s23Store.id, s25AdvPrefix, s23.hasLiveSessionForPrefix(s25AdvPrefix)))
+
+        // Single canonical link opens: S25 is central, S23 is peripheral.
+        val shared = Wire(s25, s23, "c:7F:6F:63:43:80:51", "p:7D:38:3B:60:78:9C")
+        shared.openBoth()
+        drainAll(shared)
+
+        // Both sides must be mutually authenticated on this single link.
+        assertEquals(1, s25.sessions.size)
+        assertEquals(1, s23.sessions.size)
+        val s25Sess = s25.sessionForPeer(s23Store.id)!!
+        val s23Sess = s23.sessionForPeer(s25Store.id)!!
+        assertTrue("S25 must be mutual=true", s25Sess.mutual)
+        assertTrue("S23 must be mutual=true", s23Sess.mutual)
+        assertTrue(s25Logs.any { it.contains("mutual-state") && it.contains("mutual=true") })
+        assertTrue(s23Logs.any { it.contains("mutual-state") && it.contains("mutual=true") })
+
+        // While live & authenticated, neither side dials even if MAC rotates.
+        assertTrue(s25.hasLiveSessionForPrefix(s23AdvPrefix))
+        assertTrue(s23.hasLiveSessionForPrefix(s25AdvPrefix))
+        assertFalse(NearbyTrust.shouldDialAsCentral(s25Store.id, s23AdvPrefix, s25.hasLiveSessionForPrefix(s23AdvPrefix)))
+        assertFalse(NearbyTrust.shouldDialAsCentral(s23Store.id, s25AdvPrefix, s23.hasLiveSessionForPrefix(s25AdvPrefix)))
+
+        // Even if a stray rotated-MAC duplicate arrives, BOTH sides drop the duplicate and keep the shared link.
+        val stray = Wire(s25, s23, "p:46:A0:38:1C:08:AF", "c:48:A1:B9:C8:A2:A5")
+        stray.openBoth()
+        drainAll(stray)
+        assertFalse("shared link must remain open", shared.closed)
+        assertTrue("stray rotated-MAC link must be closed", stray.closed)
+        assertEquals(s25Sess.link.key, s25.sessionForPeer(s23Store.id)?.link?.key)
+        assertEquals(s23Sess.link.key, s23.sessionForPeer(s25Store.id)?.link?.key)
+
+        // Once the shared link dies, S25 is allowed to dial again (S23 still waits).
+        s25.onLinkClosed(shared.aLink.key)
+        assertFalse(s25.hasLiveSessionForPrefix(s23AdvPrefix))
+        assertTrue(NearbyTrust.shouldDialAsCentral(s25Store.id, s23AdvPrefix, s25.hasLiveSessionForPrefix(s23AdvPrefix)))
+    }
+
+    @Test fun offerAndChunksDeliveredAndAcknowledgedBothWaysOverSingleSession() {
+        val s25Key = newKey()
+        val s23Key = newKey()
+        val s25Store = FakeStore("phone-19", "SM-S938U1", s25Key).apply {
+            joined += "phone-d0"
+            inboundScopes["phone-d0"] = "full"
+            devicesCacheJson = cacheJson("phone-d0" to s23Key.pub)
+        }
+        val s23Store = FakeStore("phone-d0", "SM-S918U1", s23Key).apply {
+            joined += "phone-19"
+            inboundScopes["phone-19"] = "full"
+            devicesCacheJson = cacheJson("phone-19" to s25Key.pub)
+        }
+
+        val receivedOffers = mutableListOf<Pair<String, JSONObject>>()
+        val receivedAnswers = mutableListOf<Pair<String, Boolean>>()
+        val receivedDone = mutableListOf<Pair<String, Int>>()
+        val receivedChunks = mutableMapOf<String, MutableMap<Int, ByteArray>>()
+
+        lateinit var s25: NearbyCore
+        lateinit var s23: NearbyCore
+
+        fun makeAppHandler(tag: String, selfCore: () -> NearbyCore): (NearbyCore.Session, String, JSONObject) -> Unit = { s, t, o ->
+            when (t) {
+                "file-offer" -> {
+                    receivedOffers += tag to o
+                    // Receiver accepts the offer back on the same session
+                    selfCore().sendSealed(s, JSONObject().put("t", "file-answer").put("xfer", o.optInt("xfer")).put("accept", true))
+                }
+                "file-answer" -> {
+                    receivedAnswers += tag to o.optBoolean("accept")
+                    s.answers[o.optInt("xfer")] = o.optBoolean("accept")
+                }
+                "file-done" -> {
+                    receivedDone += tag to o.optInt("xfer")
+                }
+            }
+        }
+
+        fun makeChunkHandler(tag: String, selfCore: () -> NearbyCore): (NearbyCore.Session, ByteArray) -> Unit = { s, bytes ->
+            val (xfer, idx, sealed) = NearbyChunks.unpack(bytes)!!
+            val plain = NearbyCrypto.open(s.key!!, sealed, NearbyChunks.aad(xfer, idx))!!
+            receivedChunks.getOrPut(tag) { mutableMapOf() }[idx] = plain
+            selfCore().sendSealed(s, JSONObject().put("t", "file-done").put("xfer", xfer))
+        }
+
+        s25 = NearbyCore(s25Store, log = {}, onAppMessage = makeAppHandler("s25") { s25 }, onChunk = makeChunkHandler("s25") { s25 })
+        s23 = NearbyCore(s23Store, log = {}, onAppMessage = makeAppHandler("s23") { s23 }, onChunk = makeChunkHandler("s23") { s23 })
+
+        val wire = Wire(s25, s23, "c:s23", "p:s25")
+        wire.openBoth()
+        drainAll(wire)
+
+        val s25Sess = s25.sessionForPeer("phone-d0")!!
+        val s23Sess = s23.sessionForPeer("phone-19")!!
+        assertTrue(s25Sess.mutual)
+        assertTrue(s23Sess.mutual)
+
+        // Direction 1: S25 -> S23
+        val payload1 = "hello from s25 to s23".toByteArray()
+        val sha1 = NearbyCrypto.hex(NearbyCrypto.sha256(payload1))
+        s25.sendSealed(s25Sess, JSONObject().put("t", "file-offer").put("xfer", 1).put("name", "a.txt")
+            .put("size", payload1.size).put("sha256", sha1).put("count", 1).put("via", "ble"))
+        drainAll(wire)
+        assertEquals(true, s25Sess.answers[1])
+        assertTrue(receivedOffers.any { it.first == "s23" && it.second.optString("name") == "a.txt" })
+        val sealed1 = NearbyCrypto.seal(s25Sess.key!!, payload1, NearbyChunks.aad(1, 0))
+        s25.sendRaw(s25Sess, NearbyFraming.KIND_CHUNK, NearbyChunks.pack(1, 0, sealed1))
+        drainAll(wire)
+        assertEquals("hello from s25 to s23", String(receivedChunks["s23"]!![0]!!))
+        assertTrue(receivedDone.any { it.first == "s25" && it.second == 1 })
+
+        // Direction 2: S23 -> S25
+        val payload2 = "reply from s23 to s25".toByteArray()
+        val sha2 = NearbyCrypto.hex(NearbyCrypto.sha256(payload2))
+        s23.sendSealed(s23Sess, JSONObject().put("t", "file-offer").put("xfer", 2).put("name", "b.txt")
+            .put("size", payload2.size).put("sha256", sha2).put("count", 1).put("via", "ble"))
+        drainAll(wire)
+        assertEquals(true, s23Sess.answers[2])
+        assertTrue(receivedOffers.any { it.first == "s25" && it.second.optString("name") == "b.txt" })
+        val sealed2 = NearbyCrypto.seal(s23Sess.key!!, payload2, NearbyChunks.aad(2, 0))
+        s23.sendRaw(s23Sess, NearbyFraming.KIND_CHUNK, NearbyChunks.pack(2, 0, sealed2))
+        drainAll(wire)
+        assertEquals("reply from s23 to s25", String(receivedChunks["s25"]!![0]!!))
+        assertTrue(receivedDone.any { it.first == "s23" && it.second == 2 })
+    }
 }

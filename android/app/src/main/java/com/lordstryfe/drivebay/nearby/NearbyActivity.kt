@@ -21,7 +21,8 @@ import android.widget.Toast
 class NearbyActivity : Activity(), NearbyEngine.Listener {
     private lateinit var status: TextView
     private lateinit var list: LinearLayout
-    private var sendTarget: String? = null
+    private var sendTargetMachineId: String? = null
+    private var sendTargetName: String = ""
     private val pendingOffers = LinkedHashMap<String, String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,7 +128,8 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
                 text = "Send file"
                 isEnabled = p.authenticated
                 setOnClickListener {
-                    sendTarget = p.linkKey
+                    sendTargetMachineId = p.machineId
+                    sendTargetName = p.name
                     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 72)
                 }
             })
@@ -142,10 +144,10 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri: Uri? = data?.data
-        val target = sendTarget
-        if (requestCode == 72 && resultCode == RESULT_OK && uri != null && target != null) {
+        val targetId = sendTargetMachineId
+        if (requestCode == 72 && resultCode == RESULT_OK && uri != null && targetId != null) {
             Toast.makeText(this, "Sending\u2026", Toast.LENGTH_SHORT).show()
-            NearbyEngine.sendFile(target, uri)
+            NearbyEngine.sendFileForMachine(targetId, uri, sendTargetName)
         }
     }
 

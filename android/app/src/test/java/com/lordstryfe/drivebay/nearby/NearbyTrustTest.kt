@@ -66,4 +66,25 @@ class NearbyTrustTest {
         assertEquals("S23 (Android) - Joined, waiting for it to recognize this phone",
             NearbyTrust.rowText("S23", "Android", authenticated = false, joined = true, peerRefused = false))
     }
+
+    @Test fun deterministicDialerRoleStopsRedialChurn() {
+        // Smaller machineId dials as central; larger never dials.
+        assertTrue(NearbyTrust.shouldDialAsCentral("phone-19aaaaaa", "phone-d0bbbbbb", hasLiveSessionForPeer = false))
+        assertFalse(NearbyTrust.shouldDialAsCentral("phone-d0bbbbbb", "phone-19aaaaaa", hasLiveSessionForPeer = false))
+
+        // Once a live session exists, neither side dials.
+        assertFalse(NearbyTrust.shouldDialAsCentral("phone-19aaaaaa", "phone-d0bbbbbb", hasLiveSessionForPeer = true))
+        assertFalse(NearbyTrust.shouldDialAsCentral("phone-d0bbbbbb", "phone-19aaaaaa", hasLiveSessionForPeer = true))
+
+        // Self ID never dials itself; blank peer prefix (legacy/iOS) allows dialing when no live session.
+        assertFalse(NearbyTrust.shouldDialAsCentral("phone-19aaaaaa", "phone-19aaaaaa", hasLiveSessionForPeer = false))
+        assertTrue(NearbyTrust.shouldDialAsCentral("phone-19aaaaaa", "", hasLiveSessionForPeer = false))
+
+        // Advertised 16-byte prefix round-trip and prefix matching.
+        val longId = "phone-1987654321abcdef"
+        val prefix = NearbyTrust.parseAdvertisedIdPrefix(NearbyTrust.idPrefixForAdvertise(longId))
+        assertEquals(16, prefix.length)
+        assertTrue(NearbyTrust.matchesPeerPrefix(longId, prefix))
+        assertFalse(NearbyTrust.matchesPeerPrefix("phone-d000000000", prefix))
+    }
 }

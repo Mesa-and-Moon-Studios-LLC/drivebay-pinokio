@@ -23,6 +23,7 @@ import java.io.PipedOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android to Android fast path: Google Nearby Connections (peer-to-peer Wi-Fi / Bluetooth).
@@ -42,9 +43,9 @@ object NearbyFast {
         val client: ConnectionsClient = runCatching { Nearby.getConnectionsClient(c) }.getOrNull() ?: return false
         val connected = CountDownLatch(1)
         val done = CountDownLatch(1)
+        val writeDone = CountDownLatch(1)
         var endpoint: String? = null
-        var ok = false
-        var written = false
+        val writeOk = AtomicBoolean(false)
         val wantName = peer.machineId
         val lifecycle = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(ep: String, info: ConnectionInfo) { client.acceptConnection(ep, payloadCallback(linkKey, key, null, null)) }
@@ -60,14 +61,23 @@ object NearbyFast {
             override fun onEndpointLost(ep: String) {}
         }
         return try {
+            NearbyLog.add("fast-send-start xfer=$xfer peer=${peer.machineId.take(8)} size=${data.size}")
             client.startDiscovery(SERVICE, discovery, DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build())
-            if (!connected.await(20, TimeUnit.SECONDS)) return false
-            val ep = endpoint ?: return false
+            if (!connected.await(20, TimeUnit.SECONDS)) {
+                NearbyLog.add("fast-conn-timeout xfer=$xfer")
+                return false
+            }
+            val ep = endpoint ?: run {
+                NearbyLog.add("fast-conn-fail xfer=$xfer")
+                return false
+            }
+            NearbyLog.add("fast-conn-ok xfer=$xfer ep=$ep")
             val pipeIn = PipedInputStream(256 * 1024)
             val pipeOut = PipedOutputStream(pipeIn)
             client.sendPayload(ep, Payload.fromStream(pipeIn))
             Thread({
-                runCatching {
+                var lastDecile = 0
+                try {
                     val out = DataOutputStream(pipeOut)
                     val header = JSONObject().put("xfer", xfer).put("name", name).put("size", data.size).put("sha256", sha)
                         .put("count", NearbyChunks.count(data.size.toLong()))
@@ -77,16 +87,28 @@ object NearbyFast {
                     for (i in 0 until count) {
                         val sealed = NearbyCrypto.seal(key, NearbyChunks.chunkAt(data, i), NearbyChunks.aad(xfer, i))
                         out.writeInt(sealed.size); out.write(sealed)
-                        progress(((i + 1) * 100) / maxOf(1, count))
+                        val pct = ((i + 1) * 100) / maxOf(1, count)
+                        progress(pct)
+                        if (pct / 10 > lastDecile) {
+                            lastDecile = pct / 10
+                            NearbyLog.add("send-progress xfer=$xfer pct=$pct")
+                        }
                     }
                     out.flush()
-                    written = true
+                    writeOk.set(true)
+                } catch (e: Exception) {
+                    NearbyLog.add("fast-write-fail xfer=$xfer err=${e.message}")
+                } finally {
+                    runCatching { pipeOut.close() }
+                    writeDone.countDown()
                 }
-                runCatching { pipeOut.close() }
             }, "drivebay-nearby-nc-send").apply { isDaemon = true }.start()
-            ok = written && done.await(10, TimeUnit.MINUTES)
+            val finishedWrite = writeDone.await(10, TimeUnit.MINUTES)
+            val ok = finishedWrite && writeOk.get() && done.await(2, TimeUnit.MINUTES)
+            NearbyLog.add("fast-send-end xfer=$xfer ok=$ok writeOk=${writeOk.get()}")
             ok
         } catch (e: Exception) {
+            NearbyLog.add("fast-send-err xfer=$xfer err=${e.message}")
             false
         } finally {
             runCatching { client.stopDiscovery() }
@@ -134,6 +156,7 @@ object NearbyFast {
             val payload = incomingStreams.remove(linkKey) ?: return
             Thread({
                 runCatching { receive(linkKey, key, payload) }
+                    .onFailure { NearbyLog.add("fast-recv-err err=${it.message}") }
                 // Closing the connection tells the sender the file arrived.
                 if (ep != null) runCatching { client?.disconnectFromEndpoint(ep) }
             }, "drivebay-nearby-nc-recv").apply { isDaemon = true }.start()
@@ -148,17 +171,24 @@ object NearbyFast {
         val h = JSONObject(String(hb, Charsets.UTF_8))
         val xfer = h.optInt("xfer")
         val count = h.optInt("count")
+        NearbyLog.add("fast-recv-start xfer=$xfer count=$count")
         // Wait until the user accepts the offer that came over BLE.
         val latch = incomingAccept.getOrPut(linkKey + "#" + xfer) { CountDownLatch(1) }
         if (!latch.await(2, TimeUnit.MINUTES)) return
         incomingAccept.remove(linkKey + "#" + xfer)
         val out = ByteArrayOutputStream()
+        var lastDecile = 0
         for (i in 0 until count) {
             val n = input.readInt()
             if (n <= 0 || n > NearbyChunks.CHUNK + 64) return
             val sealed = ByteArray(n).also { input.readFully(it) }
             val plain = NearbyCrypto.open(key, sealed, NearbyChunks.aad(xfer, i)) ?: return
             out.write(plain)
+            val pct = ((i + 1) * 100) / maxOf(1, count)
+            if (pct / 10 > lastDecile) {
+                lastDecile = pct / 10
+                NearbyLog.add("recv-progress xfer=$xfer pct=$pct")
+            }
         }
         NearbyEngine.finishIncoming(linkKey, xfer, out.toByteArray())
     }

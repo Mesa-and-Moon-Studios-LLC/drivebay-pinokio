@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /**
  * Pure rules for Nearby (Bluetooth) mutual authentication, liveness, duplicate-link
- * resolution, and the Nearby row label (3.40.3 / 3.40.4 / 3.40.5).
+ * resolution, deterministic central-dialer role, and the Nearby row label (3.40.3 - 3.40.6).
  * Kept free of Android types so JVM unit tests can cover them directly.
  */
 object NearbyTrust {
@@ -21,6 +21,15 @@ object NearbyTrust {
 
     /** A session with no received frames for this long is considered stale/dead (3.40.5). */
     const val STALE_MS = 7000L
+
+    /** Max UTF-8 bytes of selfId placed in BLE ScanResponse manufacturer data (3.40.6). */
+    const val ADV_ID_PREFIX_BYTES = 16
+
+    /** BLE manufacturer ID ("MM" for Mesa & Moon) carrying our machineId prefix in scan response. */
+    const val ADV_MANUFACTURER_ID = 0x4D4D
+
+    /** Cooldown (ms) before re-dialing an address that was dup-dropped or disconnected (3.40.6). */
+    const val DIAL_COOLDOWN_MS = 8000L
 
     enum class DupDecision(val replaceExisting: Boolean, val reason: String) {
         REPLACE_STALE(true, "stale-existing"),
@@ -53,6 +62,47 @@ object NearbyTrust {
     fun isCanonicalLink(selfId: String, peerId: String, isCentral: Boolean): Boolean =
         (selfId < peerId) == isCentral
 
+    /** Encode up to [ADV_ID_PREFIX_BYTES] bytes of [selfId] for BLE scan-response manufacturer data. */
+    fun idPrefixForAdvertise(selfId: String): ByteArray {
+        val raw = selfId.toByteArray(Charsets.UTF_8)
+        return if (raw.size <= ADV_ID_PREFIX_BYTES) raw else raw.copyOf(ADV_ID_PREFIX_BYTES)
+    }
+
+    /** Decode the machineId prefix advertised in BLE scan-response manufacturer data. */
+    fun parseAdvertisedIdPrefix(bytes: ByteArray?): String {
+        if (bytes == null || bytes.isEmpty()) return ""
+        return String(bytes, Charsets.UTF_8).trim()
+    }
+
+    /** True when [machineId] matches an advertised [peerIdPrefix] (or full id). */
+    fun matchesPeerPrefix(machineId: String, peerIdPrefix: String): Boolean {
+        if (machineId.isBlank() || peerIdPrefix.isBlank()) return false
+        return machineId == peerIdPrefix || machineId.startsWith(peerIdPrefix) || peerIdPrefix.startsWith(machineId)
+    }
+
+    /**
+     * Deterministic central-dialer rule (3.40.6):
+     * 1. Never dial a peer that already has a live session (stops redial churn while authenticated).
+     * 2. When we know both IDs (or advertised prefix), ONLY the phone with the smaller machineId
+     *    dials as central; the phone with the larger machineId only advertises and accepts.
+     * 3. When the peer did not advertise an ID prefix (e.g. older build / iOS), allow dialing.
+     */
+    fun shouldDialAsCentral(
+        selfId: String,
+        peerIdPrefix: String,
+        hasLiveSessionForPeer: Boolean,
+    ): Boolean {
+        if (hasLiveSessionForPeer) return false
+        if (selfId.isBlank() || peerIdPrefix.isBlank()) return true
+        val cmpLen = minOf(selfId.length, peerIdPrefix.length)
+        val selfSlice = selfId.substring(0, cmpLen)
+        val peerSlice = peerIdPrefix.substring(0, cmpLen)
+        val cmp = selfSlice.compareTo(peerSlice)
+        if (cmp != 0) return cmp < 0
+        if (selfId.length != peerIdPrefix.length) return selfId < peerIdPrefix
+        return false // identical ID -> don't dial self
+    }
+
     /**
      * True when a newly arriving duplicate link should replace the existing link for the same peer.
      * Both phones converge on the single canonical link regardless of arrival order.
@@ -64,9 +114,9 @@ object NearbyTrust {
     }
 
     /**
-     * Full duplicate-link decision (3.40.5):
+     * Full duplicate-link decision (3.40.5 / 3.40.6):
      * 1. A dead/stale existing session NEVER wins -> REPLACE_STALE.
-     * 2. A live authenticated session is kept -> KEEP_AUTH.
+     * 2. A live authenticated session ALWAYS wins -> KEEP_AUTH (canonical never replaces it).
      * 3. Between two live unauthenticated sessions, apply the deterministic canonical tie-breaker.
      */
     fun dupDecision(
@@ -129,6 +179,7 @@ object NearbyTrust {
         else -> "Not joined"
     }
 
+    /** Full row title shown on the Nearby screen. */
     fun rowText(name: String, kind: String, authenticated: Boolean, joined: Boolean, peerRefused: Boolean): String {
         val state = stateLabel(name, authenticated, joined, peerRefused)
         return if (!authenticated && joined && peerRefused) state else name + " (" + kind + ") - " + state

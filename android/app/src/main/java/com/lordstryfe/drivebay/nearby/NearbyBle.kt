@@ -31,9 +31,12 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
- * Bluetooth LE transport for nearby Drivebay devices. Every phone both advertises and serves the
- * Drivebay GATT service and scans for it, so two phones find each other with no Wi-Fi or internet.
- * The central writes frames to RX; the peripheral sends frames back as TX notifications.
+ * Bluetooth LE transport for nearby Drivebay devices (3.40.6):
+ * - Advertises the Drivebay GATT service plus a 16-byte machineId prefix in the scan response.
+ * - Deterministic central dialer: only the phone with the smaller machineId dials as central;
+ *   the larger machineId only accepts as GATT server, preventing dual-link churn.
+ * - Never dials a peer that already has a live session.
+ * - Serializes every GATT write / notification per connection via a queue + completion semaphore.
  */
 @SuppressLint("MissingPermission")
 object NearbyBle {
@@ -47,6 +50,10 @@ object NearbyBle {
     private val subscribed = ConcurrentHashMap.newKeySet<String>()
     private val queues = ConcurrentHashMap<String, LinkedBlockingQueue<ByteArray>>()
     private val seen = ConcurrentHashMap.newKeySet<String>()
+    /** Address -> peer machineId learned from hello, so scanCallback recognizes peers even without scanResponse (3.40.6). */
+    private val addrToPeer = ConcurrentHashMap<String, String>()
+    /** Per-address dial cooldown timestamp (ms) after dup-drop or disconnect (3.40.6). */
+    private val dialCooldownUntil = ConcurrentHashMap<String, Long>()
     /** Central links whose onLinkOpen has run; early TX notifications wait here instead of being dropped (3.40.4). */
     private val opened = ConcurrentHashMap.newKeySet<String>()
     private val earlyFrames = ConcurrentHashMap<String, MutableList<ByteArray>>()
@@ -54,7 +61,13 @@ object NearbyBle {
     private val credits = ConcurrentHashMap<String, Semaphore>()
     private fun credit(key: String) = credits.getOrPut(key) { Semaphore(1) }
     private fun acquire(key: String): Boolean = runCatching { credit(key).tryAcquire(3, TimeUnit.SECONDS) }.getOrDefault(false)
-    private fun release(key: String) { credit(key).let { if (it.availablePermits() == 0) it.release() } }
+    private fun release(key: String) { credits[key]?.let { if (it.availablePermits() == 0) it.release() } }
+    private fun stopWriter(key: String) {
+        queues.remove(key)
+        val old = credits.remove(key)
+        if (old != null && old.availablePermits() == 0) old.release()
+    }
+
     @Volatile var status: String = ""
     @Volatile var onStatus: ((String) -> Unit)? = null
 
@@ -90,11 +103,13 @@ object NearbyBle {
         openServer()
         advertise()
         scan()
+        NearbyEngine.setBleActive(true)
         note("Looking for nearby Drivebay devices\u2026")
         return true
     }
 
     fun stop() {
+        NearbyEngine.setBleActive(false)
         val adapter = manager()?.adapter
         runCatching { if (scanning) adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
         runCatching { if (advertising) adapter?.bluetoothLeAdvertiser?.stopAdvertising(advCallback) }
@@ -103,8 +118,23 @@ object NearbyBle {
         centrals.clear()
         runCatching { server?.close() }
         server = null
-        serverPeers.clear(); subscribed.clear(); seen.clear(); queues.clear(); opened.clear(); earlyFrames.clear()
+        val keys = queues.keys.toList()
+        keys.forEach { stopWriter(it) }
+        serverPeers.clear(); subscribed.clear(); seen.clear(); mtu.clear()
+        opened.clear(); earlyFrames.clear(); addrToPeer.clear(); dialCooldownUntil.clear()
         NearbyEngine.clearAllSessions()
+    }
+
+    /** Remember which peer machineId lives at [linkKey]'s BLE address (3.40.6). */
+    fun notePeerAddress(linkKey: String, peerId: String) {
+        val addr = linkKey.substringAfter(':', "")
+        if (addr.isNotBlank() && peerId.isNotBlank()) addrToPeer[addr] = peerId
+    }
+
+    /** Cool down re-dialing [linkKey]'s address after a duplicate-link drop (3.40.6). */
+    fun noteDupDrop(linkKey: String) {
+        val addr = linkKey.substringAfter(':', "")
+        if (addr.isNotBlank()) dialCooldownUntil[addr] = System.currentTimeMillis() + NearbyTrust.DIAL_COOLDOWN_MS
     }
 
     /** True only when [linkKey] is still tracked AND Android's BluetoothManager reports it connected (3.40.5). */
@@ -148,7 +178,17 @@ object NearbyBle {
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setConnectable(true).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).build()
         val data = AdvertiseData.Builder().setIncludeDeviceName(false).addServiceUuid(ParcelUuid(NearbyIds.SERVICE)).build()
-        adv.startAdvertising(settings, data, advCallback)
+        val idBytes = NearbyTrust.idPrefixForAdvertise(NearbyEngine.selfId())
+        val scanResponse = if (idBytes.isNotEmpty()) {
+            AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .addManufacturerData(NearbyTrust.ADV_MANUFACTURER_ID, idBytes)
+                .build()
+        } else {
+            null
+        }
+        if (scanResponse != null) adv.startAdvertising(settings, data, scanResponse, advCallback)
+        else adv.startAdvertising(settings, data, advCallback)
         advertising = true
     }
 
@@ -169,11 +209,18 @@ object NearbyBle {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val d = result.device ?: return
             val addr = d.address ?: return
-            // Only one side connects: the phone already linked to us as a central is not dialed again,
-            // and each address is dialed once per scan.
             if (serverPeers.containsKey(addr) || centrals.containsKey(addr)) return
+            val advPrefix = NearbyTrust.parseAdvertisedIdPrefix(
+                result.scanRecord?.getManufacturerSpecificData(NearbyTrust.ADV_MANUFACTURER_ID)
+            )
+            val peerPrefix = advPrefix.ifBlank { addrToPeer[addr].orEmpty() }
+            val hasLive = peerPrefix.isNotBlank() && NearbyEngine.hasLiveSessionForPrefix(peerPrefix)
+            if (!NearbyTrust.shouldDialAsCentral(NearbyEngine.selfId(), peerPrefix, hasLive)) return
+            val cooldown = dialCooldownUntil[addr] ?: 0L
+            if (System.currentTimeMillis() < cooldown) return
             if (!seen.add(addr)) return
             runCatching { d.connectGatt(app, false, centralCallback, BluetoothDevice.TRANSPORT_LE) }
+                .onFailure { seen.remove(addr) }
         }
         override fun onScanFailed(errorCode: Int) { scanning = false; note("Bluetooth scan failed (code $errorCode).") }
     }
@@ -186,17 +233,36 @@ object NearbyBle {
     private fun queueFor(key: String) = queues.getOrPut(key) { LinkedBlockingQueue() }
 
     private fun startWriter(key: String, write: (ByteArray) -> Boolean) {
+        val q = LinkedBlockingQueue<ByteArray>()
+        queues[key] = q
+        credits[key] = Semaphore(1)
         Thread({
-            val q = queueFor(key)
             while (queues[key] === q) {
                 val frame = q.poll(1, TimeUnit.SECONDS) ?: continue
                 var tries = 0
-                while (tries < 100) {
-                    if (!acquire(key)) { tries++; continue }
-                    if (write(frame)) break
+                var timeouts = 0
+                var sent = false
+                while (queues[key] === q && tries < 50 && timeouts < 5) {
+                    if (!acquire(key)) {
+                        if (queues[key] !== q) break
+                        timeouts++
+                        NearbyLog.add("ble-write-timeout $key try=$timeouts")
+                        continue
+                    }
+                    if (queues[key] !== q) {
+                        release(key)
+                        break
+                    }
+                    if (write(frame)) {
+                        sent = true
+                        break
+                    }
                     release(key)
                     tries++
                     Thread.sleep(20)
+                }
+                if (!sent && queues[key] === q) {
+                    NearbyLog.add("ble-write-fail $key tries=$tries timeouts=$timeouts")
                 }
             }
         }, "drivebay-nearby-ble-write").apply { isDaemon = true }.start()
@@ -206,7 +272,10 @@ object NearbyBle {
         override val key = centralKey(g.device)
         override val maxFrame get() = frameSize(key)
         override fun send(kind: Int, bytes: ByteArray) { queueFor(key).offer(bytes) }
-        override fun close() { runCatching { g.disconnect() } }
+        override fun close() {
+            stopWriter(key)
+            runCatching { g.disconnect() }
+        }
     }
 
     private fun serverLink(d: BluetoothDevice) = object : NearbyEngine.Link {
@@ -215,8 +284,7 @@ object NearbyBle {
         override fun send(kind: Int, bytes: ByteArray) { queueFor(key).offer(bytes) }
         override fun close() {
             subscribed.remove(d.address)
-            queues.remove(key)
-            credits.remove(key)
+            stopWriter(key)
             // Do not cancel the shared BLE ACL if our winning central link is talking to the same device.
             if (!centrals.containsKey(d.address)) runCatching { server?.cancelConnection(d) }
         }
@@ -226,13 +294,13 @@ object NearbyBle {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             val key = centralKey(g.device)
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                centrals[key.removePrefix("c:")] = g
+                centrals[g.device.address] = g
                 NearbyLog.add("ble-central-conn $key")
                 if (!g.requestMtu(517)) g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 centrals.remove(g.device.address)
-                queues.remove(key)
-                credits.remove(key)
+                mtu.remove(key)
+                stopWriter(key)
                 seen.remove(g.device.address)
                 opened.remove(key)
                 earlyFrames.remove(key)
@@ -243,7 +311,11 @@ object NearbyBle {
         }
 
         override fun onMtuChanged(g: BluetoothGatt, m: Int, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS) mtu[centralKey(g.device)] = m
+            val key = centralKey(g.device)
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                mtu[key] = m
+                NearbyLog.add("ble-mtu $key mtu=$m")
+            }
             g.discoverServices()
         }
 
@@ -264,7 +336,9 @@ object NearbyBle {
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
-            release(centralKey(g.device))
+            val key = centralKey(g.device)
+            if (status != BluetoothGatt.GATT_SUCCESS) NearbyLog.add("ble-write-err $key status=$status")
+            release(key)
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -321,7 +395,9 @@ object NearbyBle {
 
     private val serverCallback = object : BluetoothGattServerCallback() {
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            release(serverKey(device))
+            val key = serverKey(device)
+            if (status != BluetoothGatt.GATT_SUCCESS) NearbyLog.add("ble-notify-err $key status=$status")
+            release(key)
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
@@ -331,14 +407,18 @@ object NearbyBle {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 serverPeers.remove(device.address)
                 subscribed.remove(device.address)
-                queues.remove(key)
-                credits.remove(key)
+                mtu.remove(key)
+                stopWriter(key)
                 NearbyLog.add("ble-server-disc $key status=$status")
                 NearbyEngine.onLinkClosed(key)
             }
         }
 
-        override fun onMtuChanged(device: BluetoothDevice, m: Int) { mtu[serverKey(device)] = m }
+        override fun onMtuChanged(device: BluetoothDevice, m: Int) {
+            val key = serverKey(device)
+            mtu[key] = m
+            NearbyLog.add("ble-mtu $key mtu=$m")
+        }
 
         override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
                                               preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {

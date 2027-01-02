@@ -23,15 +23,20 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
  * Nearby sessions over Bluetooth LE: hello, session key, join (same proof and signature as the
  * network join, stored by [MesaSponsor] so the usual Approve/Deny notification shows), identity
- * proof for devices that already trust each other, and encrypted file sending.
+ * proof for devices that already trust each other, and encrypted file sending (3.40.6).
  */
 object NearbyEngine {
+    /** Files up to 512 KB go directly over the already-authenticated BLE link (no discovery delay). */
+    private const val BLE_DIRECT_MAX_BYTES = 512 * 1024
+
     interface Link {
         val key: String
         val maxFrame: Int
@@ -60,11 +65,15 @@ object NearbyEngine {
 
     @Volatile var listener: Listener? = null
     @Volatile private var app: Context? = null
+    /** Single-thread executor strictly for non-blocking protocol frame handling (never block on sendFile!). */
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "drivebay-nearby").apply { isDaemon = true } }
+    /** Dedicated executor for file transfers so waiting on file-answer/file-done never starves pings or answers (3.40.6). */
+    private val transferWorker = Executors.newCachedThreadPool { r -> Thread(r, "drivebay-nearby-xfer").apply { isDaemon = true } }
     private var nextXfer = 1
     private val trustListeners = ArrayList<android.content.SharedPreferences.OnSharedPreferenceChangeListener>()
     private var retryThread: Thread? = null
     @Volatile private var screenOpen = false
+    @Volatile private var bleActive = false
 
     private val store = object : NearbyStore {
         override fun selfId(): String = this@NearbyEngine.selfId()
@@ -100,6 +109,8 @@ object NearbyEngine {
         onChunk = { s, bytes -> onChunk(s, bytes) },
         onAppMessage = { s, t, o -> onAppMessage(s, t, o) },
         isLinkConnected = { key -> NearbyBle.isConnected(key) },
+        onPeerIdentified = { linkKey, peerId -> NearbyBle.notePeerAddress(linkKey, peerId) },
+        onDupDrop = { linkKey, _ -> NearbyBle.noteDupDrop(linkKey) },
     )
 
     fun attach(context: Context) {
@@ -118,6 +129,8 @@ object NearbyEngine {
     }
 
     fun peers(): List<Peer> = core.peers()
+
+    fun hasLiveSessionForPrefix(prefix: String): Boolean = core.hasLiveSessionForPrefix(prefix)
 
     private fun changed() { listener?.let { l -> runCatching { l.onPeersChanged() } } }
     private fun say(text: String) { listener?.let { l -> runCatching { l.onMessage(text) } } }
@@ -154,8 +167,18 @@ object NearbyEngine {
             "poll" -> onPoll(s, o)
             "poll-result" -> onPollResult(s, o)
             "file-offer" -> onOffer(s, o)
-            "file-answer" -> { s.answers[o.optInt("xfer")] = o.optBoolean("accept") }
-            "file-done" -> say("Sent.")
+            "file-answer" -> {
+                val xfer = o.optInt("xfer")
+                val accept = o.optBoolean("accept")
+                NearbyLog.add("offer-answer-in ${s.link.key} peer=${s.peerHello?.machineId?.take(8).orEmpty()} xfer=$xfer accept=$accept")
+                s.answers[xfer] = accept
+            }
+            "file-done" -> {
+                val xfer = o.optInt("xfer")
+                NearbyLog.add("file-done-in ${s.link.key} xfer=$xfer")
+                val latch = s.doneSignals[xfer]
+                if (latch != null) latch.countDown() else say("Sent.")
+            }
             "lan" -> onLanOffer(s, o)
         }
     }
@@ -180,7 +203,7 @@ object NearbyEngine {
         }
     }
 
-    // ---- trust changes (3.40.3 / 3.40.4) ----
+    // ---- trust changes & heartbeat (3.40.3 - 3.40.6) ----
 
     private fun watchTrust(c: Context) {
         if (trustListeners.isNotEmpty()) return
@@ -205,13 +228,21 @@ object NearbyEngine {
 
     fun setScreenOpen(open: Boolean) {
         screenOpen = open
-        if (!open) return
+        if (open) ensureHeartbeatLoop()
+    }
+
+    fun setBleActive(active: Boolean) {
+        bleActive = active
+        if (active) ensureHeartbeatLoop()
+    }
+
+    private fun ensureHeartbeatLoop() {
         synchronized(this) {
             if (retryThread?.isAlive == true) return
             retryThread = thread(name = "drivebay-nearby-reauth", isDaemon = true) {
-                while (screenOpen) {
+                while (screenOpen || bleActive) {
                     Thread.sleep(NearbyTrust.HEARTBEAT_MS)
-                    if (!screenOpen) break
+                    if (!screenOpen && !bleActive) break
                     worker.execute {
                         runCatching { core.heartbeatAndSweep() }
                             .onFailure { NearbyLog.add("heartbeat error: ${it.message}") }
@@ -334,46 +365,193 @@ object NearbyEngine {
         say("Joined " + peer.name + ". It shows in My devices once it is reachable over Tailscale or Wi-Fi.")
     }
 
-    // ---- files ----
+    // ---- files (3.40.6: dedicated transferWorker, full logging, real errors) ----
 
-    fun sendFile(linkKey: String, uri: Uri) = worker.execute {
-        val s = session(linkKey) ?: return@execute
-        val peer = s.peerHello ?: return@execute
-        if (!s.authenticated) { say("Join " + peer.name + " first, or wait until it recognizes this phone."); return@execute }
-        val c = app ?: return@execute
-        val (name, _) = describe(c, uri)
-        val data = c.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: run { say("Could not read that file."); return@execute }
-        val xfer = synchronized(this) { nextXfer++ }
-        val sha = NearbyCrypto.hex(MessageDigest.getInstance("SHA-256").digest(data))
+    fun sendFile(linkKey: String, uri: Uri) {
+        val peerId = session(linkKey)?.peerHello?.machineId.orEmpty()
+        sendFileInternal(linkKey = linkKey, machineId = peerId, peerNameHint = "", uri = uri)
+    }
 
-        val token = CredentialVault(c).load("link-" + peer.machineId).orEmpty()
-        if (peer.shareOn && token.isNotBlank()) {
-            val host = peer.lan.firstOrNull { reachable(it, peer.port) }
-            if (host != null && putDav(host, peer.port, token, name, data)) { say("Sent " + name + " to " + peer.name + " over Wi-Fi."); return@execute }
+    fun sendFileForMachine(machineId: String, uri: Uri, peerNameHint: String = "") {
+        sendFileInternal(linkKey = "", machineId = machineId, peerNameHint = peerNameHint, uri = uri)
+    }
+
+    private fun sendFileInternal(linkKey: String, machineId: String, peerNameHint: String, uri: Uri) = transferWorker.execute {
+        try {
+            val s = (if (machineId.isNotBlank()) core.sessionForPeer(machineId) else null)
+                ?: (if (linkKey.isNotBlank()) session(linkKey) else null)
+            if (s == null) {
+                NearbyLog.add("send-refused peer=${machineId.take(8)} link=$linkKey reason=no-session")
+                say("Not connected to ${peerNameHint.ifBlank { "that device" }}. Wait for Trusted and try again.")
+                return@execute
+            }
+            val peer = s.peerHello
+            if (peer == null) {
+                NearbyLog.add("send-refused ${s.link.key} reason=no-peer-hello")
+                say("Still connecting to ${peerNameHint.ifBlank { "that device" }}. Try again in a moment.")
+                return@execute
+            }
+            if (!s.authenticated) {
+                NearbyLog.add("send-refused ${s.link.key} peer=${peer.machineId.take(8)} reason=not-authenticated detail=${s.detail}")
+                say(s.detail.ifBlank { "Join " + peer.name + " first, or wait until it shows Trusted." })
+                return@execute
+            }
+            val c = app ?: run {
+                NearbyLog.add("send-refused ${s.link.key} reason=no-context")
+                say("App context unavailable.")
+                return@execute
+            }
+            val (name, _) = describe(c, uri)
+            val data = try {
+                c.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (e: Exception) {
+                NearbyLog.add("send-fail ${s.link.key} peer=${peer.machineId.take(8)} reason=read-error:${e.javaClass.simpleName}:${e.message}")
+                say("Could not read $name: ${e.message ?: e.javaClass.simpleName}")
+                return@execute
+            }
+            if (data == null) {
+                NearbyLog.add("send-fail ${s.link.key} peer=${peer.machineId.take(8)} reason=null-stream name=$name")
+                say("Could not open $name.")
+                return@execute
+            }
+            val xfer = synchronized(this) { nextXfer++ }
+            val sha = NearbyCrypto.hex(MessageDigest.getInstance("SHA-256").digest(data))
+
+            // 1. LAN WebDAV fast path if peer is sharing on the same LAN.
+            val token = CredentialVault(c).load("link-" + peer.machineId).orEmpty()
+            if (peer.shareOn && token.isNotBlank()) {
+                val host = peer.lan.firstOrNull { reachable(it, peer.port) }
+                if (host != null) {
+                    NearbyLog.add("send-start ${s.link.key} peer=${peer.machineId.take(8)} xfer=$xfer transport=lan name=$name size=${data.size}")
+                    if (putDav(host, peer.port, token, name, data)) {
+                        NearbyLog.add("send-done ${s.link.key} xfer=$xfer transport=lan")
+                        say("Sent " + name + " to " + peer.name + " over Wi-Fi.")
+                        return@execute
+                    }
+                    NearbyLog.add("send-fallback ${s.link.key} xfer=$xfer from=lan reason=put-failed")
+                }
+            }
+
+            // 2. Small files (<= 512 KB) or non-Android peers go directly over the authenticated BLE link.
+            val useFastFirst = peer.platform == "android" && data.size > BLE_DIRECT_MAX_BYTES
+            if (useFastFirst) {
+                NearbyLog.add("send-start ${s.link.key} peer=${peer.machineId.take(8)} xfer=$xfer transport=nearby name=$name size=${data.size}")
+                val count = NearbyChunks.count(data.size.toLong())
+                s.answers.remove(xfer)
+                core.sendSealed(s, JSONObject().put("t", "file-offer").put("xfer", xfer).put("name", name)
+                    .put("size", data.size).put("sha256", sha).put("count", count).put("via", "nearby"))
+                NearbyLog.add("offer-out ${s.link.key} peer=${peer.machineId.take(8)} xfer=$xfer via=nearby size=${data.size} count=$count")
+                val accepted = awaitAnswer(s, xfer)
+                if (accepted == false) {
+                    NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=declined")
+                    say(peer.name + " declined " + name + ".")
+                    return@execute
+                }
+                if (accepted != true) {
+                    NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=no-answer")
+                    say(peer.name + " did not answer the file offer.")
+                    return@execute
+                }
+                if (NearbyFast.trySend(c, s.link.key, peer, s.key!!, xfer, name, data, sha) { p -> progress(s, p) }) {
+                    progress(s, -1)
+                    NearbyLog.add("send-done ${s.link.key} xfer=$xfer transport=nearby")
+                    say("Sent " + name + " to " + peer.name + ".")
+                    return@execute
+                }
+                NearbyLog.add("send-fallback ${s.link.key} xfer=$xfer from=nearby reason=fast-failed")
+                if (data.size > NearbyChunks.BLE_MAX_BYTES) {
+                    progress(s, -1)
+                    NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=too-large-for-ble")
+                    say(name + " is " + NearbyChunks.sizeText(data.size.toLong()) + ". Nearby fast transfer failed and Bluetooth is limited to 25 MB.")
+                    return@execute
+                }
+                // Receiver already accepted xfer -> stream BLE chunks directly on the same xfer without re-prompting.
+                sendBleChunks(s, peer, xfer, name, data)
+                return@execute
+            }
+
+            // 3. Direct BLE transfer over the authenticated session.
+            if (data.size > NearbyChunks.BLE_MAX_BYTES) {
+                NearbyLog.add("send-refused ${s.link.key} peer=${peer.machineId.take(8)} reason=too-large size=${data.size}")
+                say(name + " is " + NearbyChunks.sizeText(data.size.toLong()) + ". Bluetooth alone can send up to 25 MB. Put both phones on the same Wi-Fi or hotspot.")
+                return@execute
+            }
+            if (data.size > NearbyChunks.WARN_BYTES) say(name + " is " + NearbyChunks.sizeText(data.size.toLong()) + ". Sending over Bluetooth is slow.")
+            val count = NearbyChunks.count(data.size.toLong())
+            NearbyLog.add("send-start ${s.link.key} peer=${peer.machineId.take(8)} xfer=$xfer transport=ble name=$name size=${data.size}")
+            s.answers.remove(xfer)
+            core.sendSealed(s, JSONObject().put("t", "file-offer").put("xfer", xfer).put("name", name)
+                .put("size", data.size).put("sha256", sha).put("count", count).put("via", "ble"))
+            NearbyLog.add("offer-out ${s.link.key} peer=${peer.machineId.take(8)} xfer=$xfer via=ble size=${data.size} count=$count")
+            val accepted = awaitAnswer(s, xfer)
+            if (accepted == false) {
+                NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=declined")
+                say(peer.name + " declined " + name + ".")
+                return@execute
+            }
+            if (accepted != true) {
+                val why = if (core.sessions[s.link.key] !== s) "link-closed-waiting-answer" else "answer-timeout"
+                NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=$why")
+                say(if (why == "link-closed-waiting-answer") "Lost Bluetooth link to ${peer.name} while waiting for Accept." else "${peer.name} did not answer.")
+                return@execute
+            }
+            sendBleChunks(s, peer, xfer, name, data)
+        } catch (e: Exception) {
+            NearbyLog.add("send-fail peer=${machineId.take(8)} reason=exception:${e.javaClass.simpleName}:${e.message}")
+            say("Send failed: ${e.message ?: e.javaClass.simpleName}")
         }
-        if (peer.platform == "android" && fastSend(c, s, peer, xfer, name, data, sha)) {
-            progress(s, -1); say("Sent " + name + " to " + peer.name + "."); return@execute
-        }
-        if (data.size > NearbyChunks.BLE_MAX_BYTES) {
-            say(name + " is " + NearbyChunks.sizeText(data.size.toLong()) + ". Bluetooth alone can send up to 25 MB. Put both phones on the same Wi-Fi or hotspot.")
-            return@execute
-        }
-        if (data.size > NearbyChunks.WARN_BYTES) say(name + " is " + NearbyChunks.sizeText(data.size.toLong()) + ". Sending over Bluetooth is slow.")
-        val count = NearbyChunks.count(data.size.toLong())
-        s.answers.remove(xfer)
-        core.sendSealed(s, JSONObject().put("t", "file-offer").put("xfer", xfer).put("name", name)
-            .put("size", data.size).put("sha256", sha).put("count", count).put("via", "ble"))
+    }
+
+    private fun awaitAnswer(s: NearbyCore.Session, xfer: Int): Boolean? {
         val deadline = System.currentTimeMillis() + 120_000
-        while (!s.answers.containsKey(xfer) && System.currentTimeMillis() < deadline && core.sessions[linkKey] === s) Thread.sleep(300)
-        val accepted = s.answers.remove(xfer)
-        if (accepted != true) { say(if (accepted == false) peer.name + " declined " + name + "." else peer.name + " did not answer."); return@execute }
-        for (i in 0 until count) {
-            val sealed = NearbyCrypto.seal(s.key!!, NearbyChunks.chunkAt(data, i), NearbyChunks.aad(xfer, i))
-            core.sendRaw(s, NearbyFraming.KIND_CHUNK, NearbyChunks.pack(xfer, i, sealed))
-            progress(s, ((i + 1) * 100) / maxOf(1, count))
+        while (!s.answers.containsKey(xfer) && System.currentTimeMillis() < deadline && core.sessions[s.link.key] === s) {
+            Thread.sleep(150)
         }
-        progress(s, -1)
-        say("Sent " + name + " to " + peer.name + " over Bluetooth.")
+        return s.answers.remove(xfer)
+    }
+
+    private fun sendBleChunks(s: NearbyCore.Session, peer: NearbyHello, xfer: Int, name: String, data: ByteArray) {
+        val key = s.key ?: run {
+            NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=no-session-key")
+            say("Session key missing for ${peer.name}.")
+            return
+        }
+        val count = NearbyChunks.count(data.size.toLong())
+        val doneLatch = CountDownLatch(1)
+        s.doneSignals[xfer] = doneLatch
+        var lastDecile = 0
+        try {
+            for (i in 0 until count) {
+                if (core.sessions[s.link.key] !== s) {
+                    progress(s, -1)
+                    NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=link-closed chunk=$i/$count")
+                    say("Lost Bluetooth connection to ${peer.name} while sending $name.")
+                    return
+                }
+                val sealed = NearbyCrypto.seal(key, NearbyChunks.chunkAt(data, i), NearbyChunks.aad(xfer, i))
+                core.sendRaw(s, NearbyFraming.KIND_CHUNK, NearbyChunks.pack(xfer, i, sealed))
+                val pct = ((i + 1) * 100) / maxOf(1, count)
+                progress(s, pct)
+                if (pct / 10 > lastDecile) {
+                    lastDecile = pct / 10
+                    NearbyLog.add("send-progress xfer=$xfer pct=$pct")
+                }
+            }
+            val confirmed = doneLatch.await(60, TimeUnit.SECONDS)
+            progress(s, -1)
+            if (confirmed && core.sessions[s.link.key] === s) {
+                NearbyLog.add("send-done ${s.link.key} xfer=$xfer transport=ble")
+                say("Sent " + name + " to " + peer.name + " over Bluetooth.")
+            } else if (core.sessions[s.link.key] !== s) {
+                NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=link-closed-before-done")
+                say("Bluetooth disconnected before ${peer.name} confirmed saving $name.")
+            } else {
+                NearbyLog.add("send-fail ${s.link.key} xfer=$xfer reason=done-timeout")
+                say("Sent $name to ${peer.name}, but got no save confirmation.")
+            }
+        } finally {
+            s.doneSignals.remove(xfer)
+        }
     }
 
     private fun progress(s: NearbyCore.Session, p: Int) { lastProgress[s.link.key] = p; changed() }
@@ -381,11 +559,19 @@ object NearbyEngine {
 
     private fun onOffer(s: NearbyCore.Session, o: JSONObject) {
         val peer = s.peerHello ?: return
-        if (!s.authenticated) { core.sendSealed(s, JSONObject().put("t", "error").put("error", "Join this device before sending files.")); return }
+        if (!s.authenticated) {
+            NearbyLog.add("offer-in-reject ${s.link.key} peer=${peer.machineId.take(8)} reason=not-authenticated")
+            core.sendSealed(s, JSONObject().put("t", "error").put("error", "Join this device before sending files."))
+            return
+        }
         val inc = NearbyCore.Incoming(o.optInt("xfer"), NearbyChunks.safeName(o.optString("name")), o.optLong("size"), o.optString("sha256"), o.optInt("count"), o.optString("via"))
-        if (inc.size < 0 || inc.size > 2L * 1024 * 1024 * 1024) return
+        if (inc.size < 0 || inc.size > 2L * 1024 * 1024 * 1024) {
+            NearbyLog.add("offer-in-reject ${s.link.key} xfer=${inc.xfer} reason=bad-size size=${inc.size}")
+            return
+        }
         val offerId = s.link.key + "#" + inc.xfer
         s.offers[offerId] = inc
+        NearbyLog.add("offer-in ${s.link.key} peer=${peer.machineId.take(8)} xfer=${inc.xfer} via=${inc.via} size=${inc.size} count=${inc.count}")
         val l = listener
         if (l != null) l.onIncomingFile(offerId, peer.name, inc.name, inc.size)
         app?.let { NearbyReceiveNotifier.show(it, offerId, peer.name, inc.name, inc.size) }
@@ -393,10 +579,21 @@ object NearbyEngine {
 
     fun answerOffer(offerId: String, accept: Boolean) = worker.execute {
         val linkKey = offerId.substringBeforeLast('#')
-        val s = core.sessions[linkKey] ?: return@execute
-        val inc = s.offers[offerId] ?: return@execute
+        val s = core.sessions[linkKey] ?: run {
+            NearbyLog.add("offer-answer-fail offer=$offerId reason=no-session")
+            return@execute
+        }
+        val inc = s.offers[offerId] ?: run {
+            NearbyLog.add("offer-answer-fail offer=$offerId reason=no-offer")
+            return@execute
+        }
         app?.let { NearbyReceiveNotifier.cancel(it, offerId) }
-        if (!accept) { s.offers.remove(offerId); core.sendSealed(s, JSONObject().put("t", "file-answer").put("xfer", inc.xfer).put("accept", false)); return@execute }
+        NearbyLog.add("offer-answer-out ${s.link.key} xfer=${inc.xfer} accept=$accept")
+        if (!accept) {
+            s.offers.remove(offerId)
+            core.sendSealed(s, JSONObject().put("t", "file-answer").put("xfer", inc.xfer).put("accept", false))
+            return@execute
+        }
         s.incoming[inc.xfer] = inc
         core.sendSealed(s, JSONObject().put("t", "file-answer").put("xfer", inc.xfer).put("accept", true))
         if (inc.via == "nearby") NearbyFast.acceptIncoming(s.link.key, inc.xfer)
@@ -407,9 +604,18 @@ object NearbyEngine {
         val (xfer, index, sealed) = NearbyChunks.unpack(bytes) ?: return
         val inc = s.incoming[xfer] ?: return
         if (index < 0 || index >= inc.count) return
-        val plain = NearbyCrypto.open(s.key!!, sealed, NearbyChunks.aad(xfer, index)) ?: run { say("A piece of " + inc.name + " did not decrypt."); return }
+        val plain = NearbyCrypto.open(s.key!!, sealed, NearbyChunks.aad(xfer, index)) ?: run {
+            NearbyLog.add("recv-fail ${s.link.key} xfer=$xfer reason=decrypt-failed chunk=$index")
+            say("A piece of " + inc.name + " did not decrypt.")
+            return
+        }
         if (inc.parts.put(index, plain) == null) inc.got += plain.size
-        progress(s, ((inc.parts.size) * 100) / maxOf(1, inc.count))
+        val pct = (inc.parts.size * 100) / maxOf(1, inc.count)
+        progress(s, pct)
+        if (pct / 10 > inc.lastPctDecile) {
+            inc.lastPctDecile = pct / 10
+            NearbyLog.add("recv-progress xfer=$xfer pct=$pct")
+        }
         if (inc.parts.size == inc.count) {
             s.incoming.remove(xfer)
             val out = ByteArrayOutputStream()
@@ -428,33 +634,25 @@ object NearbyEngine {
         progress(s, -1)
         val c = app ?: return
         if (data.size.toLong() != inc.size || NearbyCrypto.hex(MessageDigest.getInstance("SHA-256").digest(data)) != inc.sha) {
-            say(inc.name + " arrived damaged. Ask for it again."); return
+            NearbyLog.add("recv-fail ${s.link.key} xfer=${inc.xfer} reason=sha-or-size-mismatch got=${data.size} want=${inc.size}")
+            say(inc.name + " arrived damaged. Ask for it again.")
+            return
         }
         val tmp = File.createTempFile("nearby", ".bin", c.cacheDir)
         try {
             tmp.writeBytes(data)
             MediaStoreSaver.save(c, tmp, inc.name, null)
+            NearbyLog.add("recv-done ${s.link.key} xfer=${inc.xfer} name=${inc.name} size=${data.size}")
             say("Saved " + inc.name + " from " + (s.peerHello?.name ?: "a nearby device") + " to Downloads/Drivebay.")
         } catch (e: Exception) {
-            say("Could not save " + inc.name + ".")
+            NearbyLog.add("recv-fail ${s.link.key} xfer=${inc.xfer} reason=save-error:${e.message}")
+            say("Could not save " + inc.name + ": " + (e.message ?: "storage error"))
+            return
         } finally { tmp.delete() }
         core.sendSealed(s, JSONObject().put("t", "file-done").put("xfer", inc.xfer))
     }
 
-    private fun fastSend(c: Context, s: NearbyCore.Session, peer: NearbyHello, xfer: Int, name: String, data: ByteArray, sha: String): Boolean {
-        val count = NearbyChunks.count(data.size.toLong())
-        s.answers.remove(xfer)
-        core.sendSealed(s, JSONObject().put("t", "file-offer").put("xfer", xfer).put("name", name)
-            .put("size", data.size).put("sha256", sha).put("count", count).put("via", "nearby"))
-        val deadline = System.currentTimeMillis() + 120_000
-        while (!s.answers.containsKey(xfer) && System.currentTimeMillis() < deadline && core.sessions[s.link.key] === s) Thread.sleep(300)
-        val accepted = s.answers.remove(xfer)
-        if (accepted == false) { say(peer.name + " declined " + name + "."); return true }
-        if (accepted != true) return false
-        return NearbyFast.trySend(c, s.link.key, peer, s.key!!, xfer, name, data, sha) { p -> progress(s, p) }
-    }
-
-    fun linkForMachine(machineId: String): String? = core.sessions.values.firstOrNull { it.peerHello?.machineId == machineId }?.link?.key
+    fun linkForMachine(machineId: String): String? = core.sessionForPeer(machineId)?.link?.key
 
     fun sessionKeyFor(linkKey: String): ByteArray? = core.sessions[linkKey]?.key
     fun isAuthenticated(linkKey: String) = core.sessions[linkKey]?.authenticated == true
