@@ -53,6 +53,7 @@ class PhoneShareService : Service() {
     override fun onCreate() {
         super.onCreate()
         PhoneShareStore(this).setListening(emptyList())
+        MesaSponsor.attach(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

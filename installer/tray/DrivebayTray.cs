@@ -73,6 +73,15 @@ internal static class Program
             ownsMutex = true;
         }
 
+        JoinNotify.Home = HomeDir;
+        JoinNotify.Port = ReadPort;
+        if (!ownsMutex && JoinNotify.IsJoinLaunch(args))
+        {
+            // A Deny, Approve, or Review tap on a join-request notification. Hand it to the running tray.
+            JoinNotify.HandleLaunchArgs(args);
+            return;
+        }
+
         if (!ownsMutex)
         {
             try
@@ -116,6 +125,9 @@ internal static class Program
         {
             if (e.Button == MouseButtons.Left) OpenDrivebay();
         };
+        JoinNotify.Log = Log;
+        JoinNotify.Review = delegate { OpenDrivebay(); };
+        if (JoinNotify.IsJoinLaunch(args)) JoinNotify.HandleLaunchArgs(args);
         PhoneMount.TrayLog = Log;
         PhoneMount.UiThread = sink;
         PhoneMount.Notify = delegate(string title, string text)
@@ -171,7 +183,7 @@ internal static class Program
 
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         timer.Interval = 2000;
-        timer.Tick += delegate { Tick(); PhoneMount.Tick(); };
+        timer.Tick += delegate { Tick(); PhoneMount.Tick(); JoinNotify.Tick(); };
         timer.Start();
 
         openWhenReady = !background;

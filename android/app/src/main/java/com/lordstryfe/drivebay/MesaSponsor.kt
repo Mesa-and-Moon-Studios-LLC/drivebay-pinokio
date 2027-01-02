@@ -127,7 +127,51 @@ object MesaSponsor {
 
     data class PendingJoin(val secret: String, val token: String, val fromId: String, val at: Long = System.currentTimeMillis())
 
+    /**
+     * A join request waiting on this phone, or approved and waiting for the joiner to collect its token.
+     * Kept like the desktop host's pair-state pending list: 10 minutes, at most 20 rows.
+     */
+    data class HostRequest(
+        val id: String,
+        val name: String,
+        val machineId: String,
+        val secret: String,
+        val at: Long,
+        val token: String = "",
+    ) {
+        val approved: Boolean get() = token.isNotBlank()
+        fun expired(now: Long): Boolean = now - at >= PENDING_TTL_MS
+    }
+
+    const val PENDING_TTL_MS = 10 * 60 * 1000L
+    private const val MAX_PENDING = 20
+    private const val STORE_KEY = "phone-host-join-requests"
+
     private val pendingJoins = ConcurrentHashMap<String, PendingJoin>()
+    private val hostLock = Any()
+    private val hostRequests = LinkedHashMap<String, HostRequest>()
+    private var hostLoaded = false
+
+    /** Test clock and in-memory store, so JVM tests do not need Android storage. */
+    @Volatile
+    var testNow: Long? = null
+    @Volatile
+    var testStore: String? = null
+    private fun now(): Long = testNow ?: System.currentTimeMillis()
+
+    /** Test only: drop the in-memory copy so the next call reloads from storage, like a restart. */
+    fun forgetLoadedForTest() = synchronized(hostLock) {
+        hostRequests.clear()
+        hostLoaded = false
+    }
+
+    /** Called with a newly stored request so the phone can post the join-request notification. */
+    @Volatile
+    var onNewHostRequest: ((HostRequest) -> Unit)? = null
+
+    /** Called when a stored request is approved, denied, collected, or expires, so its notification can be cleared. */
+    @Volatile
+    var onHostRequestClosed: ((String) -> Unit)? = null
 
     @Volatile
     var testDek: ByteArray? = null
@@ -135,6 +179,145 @@ object MesaSponsor {
     var testSelfId: String? = null
     @Volatile
     var testPeerPublicKey: String? = null
+
+    private fun loadHostLocked() {
+        if (hostLoaded) return
+        hostLoaded = true
+        val text = if (appContext != null) runCatching { CredentialVault(appContext!!).load(STORE_KEY) }.getOrNull().orEmpty() else testStore.orEmpty()
+        val array = runCatching { JSONArray(text.ifBlank { "[]" }) }.getOrNull() ?: JSONArray()
+        for (i in 0 until array.length()) {
+            val row = array.optJSONObject(i) ?: continue
+            val id = row.optString("id")
+            if (id.isBlank()) continue
+            hostRequests[id] = HostRequest(
+                id = id,
+                name = row.optString("name").ifBlank { "Machine" },
+                machineId = row.optString("machineId"),
+                secret = row.optString("secret"),
+                at = row.optLong("at"),
+                token = row.optString("token"),
+            )
+        }
+    }
+
+    private fun saveHostLocked() {
+        val array = JSONArray()
+        for (row in hostRequests.values) {
+            array.put(
+                JSONObject()
+                    .put("id", row.id)
+                    .put("name", row.name)
+                    .put("machineId", row.machineId)
+                    .put("secret", row.secret)
+                    .put("at", row.at)
+                    .put("token", row.token),
+            )
+        }
+        val text = array.toString()
+        if (appContext != null) runCatching { CredentialVault(appContext!!).save(STORE_KEY, text) } else testStore = text
+    }
+
+    /** Drop requests older than 10 minutes. Caller holds hostLock. Returns ids that were dropped. */
+    private fun pruneHostLocked(now: Long): List<String> {
+        val gone = hostRequests.values.filter { it.expired(now) }.map { it.id }
+        for (id in gone) hostRequests.remove(id)
+        if (gone.isNotEmpty()) saveHostLocked()
+        return gone
+    }
+
+    private fun notifyClosed(ids: Collection<String>) {
+        val listener = onHostRequestClosed ?: return
+        for (id in ids) runCatching { listener(id) }
+    }
+
+    /** Requests still waiting for Approve or Deny on this phone, oldest first. */
+    fun localPending(): List<HostRequest> = synchronized(hostLock) {
+        loadHostLocked()
+        val dropped = pruneHostLocked(now())
+        notifyClosed(dropped)
+        hostRequests.values.filter { !it.approved }
+    }
+
+    /** Same shape as a row from a computer's /api/link/pending, marked as living on this phone. */
+    fun localPendingJson(selfName: String = "this phone"): JSONArray {
+        val out = JSONArray()
+        for (row in localPending()) {
+            out.put(
+                JSONObject()
+                    .put("id", row.id)
+                    .put("fromId", row.machineId)
+                    .put("name", row.name)
+                    .put("at", row.at)
+                    .put("join", true)
+                    .put("local", true)
+                    .put("hostName", selfName),
+            )
+        }
+        return out
+    }
+
+    fun localRequest(id: String): HostRequest? = synchronized(hostLock) {
+        loadHostLocked()
+        pruneHostLocked(now())
+        hostRequests[id]
+    }
+
+    /**
+     * Approve a request waiting on this phone. Issues the full-scope token the joiner collects by polling,
+     * and trusts the joiner on this phone so it shows as a joined device.
+     */
+    fun approveLocal(id: String, pairs: PhonePairDirectory? = null): String? {
+        val approved = synchronized(hostLock) {
+            loadHostLocked()
+            pruneHostLocked(now())
+            val row = hostRequests[id]
+            if (row == null || row.approved) return "That approval request is gone."
+            val token = issueFullGrant(row.name, row.machineId, pairs)
+            hostRequests[id] = row.copy(token = token)
+            saveHostLocked()
+            row
+        }
+        notifyClosed(listOf(approved.id))
+        return null
+    }
+
+    fun denyLocal(id: String): String? {
+        synchronized(hostLock) {
+            loadHostLocked()
+            pruneHostLocked(now())
+            val row = hostRequests[id]
+            if (row == null || row.approved) return "That approval request is gone."
+            hostRequests.remove(id)
+            saveHostLocked()
+        }
+        notifyClosed(listOf(id))
+        return null
+    }
+
+    private fun issueFullGrant(name: String, fromId: String, pairs: PhonePairDirectory?): String {
+        val context = appContext
+        if (context != null) return grantToJoiner(context, JSONObject().put("displayName", name), fromId)
+        return PhoneShareAuth.generateToken().also { raw ->
+            pairs?.let { dir ->
+                val hash = PhoneShareAuth.hash(raw)
+                val existing = dir.snapshot().filterNot { it.machineId == fromId && it.scope == "full" }
+                dir.save(existing + PhonePair(hash, name, hash, null, 0, 0, scope = "full", machineId = fromId))
+            }
+        }
+    }
+
+    /** Device key registered for [fromId] in this phone's saved machine list, if it is there. */
+    private fun knownPublicKey(fromId: String): String? {
+        testPeerPublicKey?.takeIf { it.isNotBlank() }?.let { return it }
+        val context = appContext ?: return null
+        val text = runCatching { CredentialVault(context).load("mesa-devices-cache") }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val machines = runCatching { JSONObject(text).optJSONArray("machines") }.getOrNull() ?: return null
+        for (i in 0 until machines.length()) {
+            val row = machines.optJSONObject(i) ?: continue
+            if (row.optString("machineId") == fromId) return row.optString("publicKey").takeIf { it.isNotBlank() }
+        }
+        return null
+    }
 
     fun handleJoinRequest(payload: JSONObject, pairs: PhonePairDirectory?): DavResponse {
         val secret = payload.optString("secret")
@@ -156,36 +339,81 @@ object MesaSponsor {
         if (!MesaJoin.verifyProof(dek, selfId, fromId, secret, proof)) {
             return jsonResponse(403, """{"error":"The join password did not match."}""")
         }
-        val already = pairs?.snapshot()?.any { it.machineId == fromId && it.scope == "full" } == true
-        val attestation = payload.optJSONObject("attestation")
-        val sponsored = attestation != null && attestationOk(attestation, dek, fromId, pairs)
-        if (!already && !sponsored) {
-            return jsonResponse(200, JSONObject().put("id", newRequestId()).put("join", true).put("granted", false).toString())
-        }
-        val peerKey = testPeerPublicKey
+        // Device-key check, like the desktop host, when this phone knows the joiner's registered key.
+        val peerKey = knownPublicKey(fromId)
         if (!peerKey.isNullOrBlank() && !MesaJoin.verifySignature(peerKey, selfId, fromId, secret, signature)) {
             return jsonResponse(403, """{"error":"That machine's device key did not match the account."}""")
         }
-        val token = if (appContext != null) grantToJoiner(appContext!!, JSONObject().put("displayName", name), fromId)
-        else PhoneShareAuth.generateToken().also { raw ->
-            pairs?.let { dir ->
-                val hash = PhoneShareAuth.hash(raw)
-                val existing = dir.snapshot().filterNot { it.machineId == fromId && it.scope == "full" }
-                dir.save(existing + PhonePair(hash, name, hash, null, 0, 0, scope = "full", machineId = fromId))
+        val already = pairs?.snapshot()?.any { it.machineId == fromId && it.scope == "full" } == true
+        val attestation = payload.optJSONObject("attestation")
+        val sponsored = attestation != null && attestationOk(attestation, dek, fromId, pairs)
+        val now = now()
+        if (!already && !sponsored) {
+            // Not trusted yet: keep the request so this phone can Approve or Deny it.
+            var stored: HostRequest
+            var replaced: List<String>
+            synchronized(hostLock) {
+                loadHostLocked()
+                val dropped = pruneHostLocked(now).toMutableList()
+                // A newer request from the same machine replaces its earlier waiting one.
+                val older = hostRequests.values.filter { !it.approved && it.machineId == fromId }.map { it.id }
+                for (id in older) hostRequests.remove(id)
+                dropped += older
+                while (hostRequests.size >= MAX_PENDING) {
+                    val first = hostRequests.keys.firstOrNull() ?: break
+                    hostRequests.remove(first)
+                    dropped += first
+                }
+                stored = HostRequest(newRequestId(), name, fromId, secret, now)
+                hostRequests[stored.id] = stored
+                saveHostLocked()
+                replaced = dropped
             }
+            notifyClosed(replaced)
+            runCatching { onNewHostRequest?.invoke(stored) }
+            return jsonResponse(200, JSONObject().put("id", stored.id).put("join", true).put("granted", false).toString())
         }
+        val token = issueFullGrant(name, fromId, pairs)
         val id = newRequestId()
         pendingJoins[id] = PendingJoin(secret, token, fromId)
+        synchronized(hostLock) {
+            loadHostLocked()
+            pruneHostLocked(now)
+            // The joiner is trusted now, so any earlier waiting request from it is settled.
+            val older = hostRequests.values.filter { !it.approved && it.machineId == fromId }.map { it.id }
+            for (old in older) hostRequests.remove(old)
+            if (older.isNotEmpty()) saveHostLocked()
+            notifyClosed(older)
+        }
         return jsonResponse(200, JSONObject().put("id", id).put("join", true).put("granted", true).toString())
     }
 
     fun handleJoinPoll(payload: JSONObject): DavResponse {
         val id = payload.optString("id")
         val secret = payload.optString("secret")
-        val row = pendingJoins[id] ?: return jsonResponse(409, """{"error":"That approval request is gone.","missing":true}""")
-        if (row.secret != secret) return jsonResponse(409, """{"error":"This machine has not approved that request yet."}""")
-        pendingJoins.remove(id)
-        return jsonResponse(200, JSONObject().put("token", row.token).put("scope", "full").toString())
+        val row = pendingJoins[id]
+        if (row != null) {
+            if (row.secret != secret) return jsonResponse(409, """{"error":"This machine has not approved that request yet."}""")
+            pendingJoins.remove(id)
+            return jsonResponse(200, JSONObject().put("token", row.token).put("scope", "full").toString())
+        }
+        var closed = false
+        val response = synchronized(hostLock) {
+            loadHostLocked()
+            val dropped = pruneHostLocked(now())
+            if (dropped.isNotEmpty()) notifyClosed(dropped)
+            val stored = hostRequests[id]
+                ?: return@synchronized jsonResponse(409, """{"error":"That approval request is gone.","missing":true}""")
+            if (!stored.approved || stored.secret != secret) {
+                return@synchronized jsonResponse(409, """{"error":"This machine has not approved that request yet."}""")
+            }
+            hostRequests.remove(id)
+            saveHostLocked()
+            closed = true
+            jsonResponse(200, JSONObject().put("token", stored.token).put("scope", "full").toString())
+        }
+        if (closed) notifyClosed(listOf(id))
+        return response
     }
 
     fun attestationOk(attestation: JSONObject, dek: ByteArray, joinerId: String, pairs: PhonePairDirectory?): Boolean {

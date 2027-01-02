@@ -459,6 +459,45 @@ export async function handleLinkedHttp({
     return json(200, { ok: true });
   }
 
+  // Local tray notifications (3.39.3). Only this computer itself (loopback) may read or answer its join requests here,
+  // the same thing the signed-in Settings page does. Approve does what the Settings Approve button does.
+  if (pathname === "/api/link/tray/pending" && verb === "GET") {
+    if (!isLoopbackAddress(knownPeer)) return json(403, { error: "Only this computer can read its join requests here." });
+    const identity = loadIdentity(home);
+    return json(200, publicPendingList(state, { hostId: identity?.machineId || "", displayName: identity?.displayName || "" }));
+  }
+
+  if ((pathname === "/api/link/tray/approve" || pathname === "/api/link/tray/deny") && verb === "POST") {
+    if (!isLoopbackAddress(knownPeer)) return json(403, { error: "Only this computer can answer its join requests here." });
+    const id = String(payload.id || "");
+    if (pathname.endsWith("/deny")) {
+      const denied = denyLocalRequest(home, id);
+      if (!denied.ok) return json(409, { error: denied.error || "Could not deny." });
+      return json(200, { ok: true });
+    }
+    const row = (state.pending || []).find((item) => item.id === id && !item.token);
+    const result = approveLocalRequest(home, id, now);
+    if (!result.ok) return json(409, { error: result.error || "Could not approve." });
+    const isUser = row?.role === "user" || result.role === "user";
+    const dek = loadDek(home);
+    const identity = loadIdentity(home);
+    if (!isUser && dek && identity?.privateKey && identity.machineId) {
+      const attestation = makeAttestation({
+        dek,
+        privateKey: identity.privateKey,
+        approverId: identity.machineId,
+        joinerId: String(row?.fromId || ""),
+        joinerName: String(row?.name || ""),
+        joinerPublicKey: String(row?.publicKey || ""),
+        requestId: id,
+        hostId: identity.machineId,
+      });
+      await spreadHonoredApproval(home, attestation).catch(() => {});
+    }
+    void import("./linked-mesh.mjs").then((mesh) => mesh.meshTrustedPeers(home).catch(() => {})).catch(() => {});
+    return json(200, { ok: true });
+  }
+
   if (pathname === "/api/link/pending" && verb === "GET") {
     const trusted = grantForToken(state, pairTokenFrom(headers, payload));
     if (!trusted || trusted.scope !== "full") return json(403, { error: "Only a trusted device can read join requests." });

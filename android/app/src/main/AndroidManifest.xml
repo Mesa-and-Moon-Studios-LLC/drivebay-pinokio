@@ -92,6 +92,9 @@
                 android:value="Share folders the user picked, or the whole phone storage if they opt in, as a WebDAV drive on Tailscale or the local network" />
         </service>
         <receiver
+            android:name=".JoinRequestReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".PhoneShareBoot"
             android:exported="true">
             <intent-filter>

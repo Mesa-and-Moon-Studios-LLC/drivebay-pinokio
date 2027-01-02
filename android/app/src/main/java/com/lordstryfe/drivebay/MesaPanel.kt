@@ -142,6 +142,11 @@ object MesaPanel {
      * Opens My devices at once. The saved list draws first, the cloud and every device are checked in parallel
      * off the main thread, and the list, join requests and status chips fill in as answers arrive.
      */
+    /** Review on a join-request notification: open My devices, where Join requests are listed at the top. */
+    fun openJoinRequests(activity: Activity) {
+        showMachines(activity)
+    }
+
     private fun showMachines(activity: Activity) {
         val config = loadConfig(activity)
         val session = loadSession(activity)
@@ -206,7 +211,13 @@ object MesaPanel {
                     body.addView(TextView(activity).apply { text = note; textSize = 12f; alpha = 0.7f; setPadding(0, 0, 0, 8) })
                 }
                 val pendingCopy = synchronized(lock) { JSONArray(pendingAll.toString()) to pendingNotes.toList() }
-                if (pendingCopy.first.length() > 0 || pendingCopy.second.isNotEmpty()) {
+                // Requests waiting on this phone itself (for example another phone asking to join it).
+                val localPending = MesaSponsor.localPendingJson()
+                val pendingRows = JSONArray().also { out ->
+                    for (i in 0 until localPending.length()) out.put(localPending.getJSONObject(i))
+                    for (i in 0 until pendingCopy.first.length()) out.put(pendingCopy.first.getJSONObject(i))
+                }
+                if (pendingRows.length() > 0 || pendingCopy.second.isNotEmpty()) {
                     body.addView(TextView(activity).apply {
                         text = "Join requests"
                         textSize = 16f
@@ -221,8 +232,8 @@ object MesaPanel {
                             setPadding(0, 0, 0, 8)
                         })
                     }
-                    for (i in 0 until pendingCopy.first.length()) {
-                        val req = pendingCopy.first.getJSONObject(i)
+                    for (i in 0 until pendingRows.length()) {
+                        val req = pendingRows.getJSONObject(i)
                         body.addView(TextView(activity).apply {
                             text = MesaMembers.joinRequestCaption(req)
                             textSize = 14f
@@ -1430,6 +1441,16 @@ object MesaPanel {
             toast(activity, "This phone has no device key yet. Sign in again.")
             return
         }
+        if (request.optBoolean("local")) {
+            thread(name = "mesa-approve-local") {
+                val error = MesaSponsor.approveLocal(request.optString("id"))
+                activity.runOnUiThread {
+                    toast(activity, error ?: ("Approved. " + request.optString("name").ifBlank { "That device" } + " can now join this phone."))
+                    showMachines(activity)
+                }
+            }
+            return
+        }
         thread(name = "mesa-approve") {
             val hostUrl = request.optString("hostUrl")
             val hostId = request.optString("hostId")
@@ -1455,6 +1476,16 @@ object MesaPanel {
     }
 
     private fun denyPending(activity: Activity, request: JSONObject) {
+        if (request.optBoolean("local")) {
+            thread(name = "mesa-deny-local") {
+                val error = MesaSponsor.denyLocal(request.optString("id"))
+                activity.runOnUiThread {
+                    toast(activity, error ?: "Denied.")
+                    showMachines(activity)
+                }
+            }
+            return
+        }
         thread(name = "mesa-deny") {
             val hostUrl = request.optString("hostUrl")
             val hostId = request.optString("hostId")
@@ -1691,10 +1722,6 @@ object MesaPanel {
     }
 
     private fun joinMachine(activity: Activity, machine: JSONObject, wraps: JSONArray) {
-        if (machine.optString("type") == "phone") {
-            toast(activity, "Join this phone from that phone: open My devices and pick this device.")
-            return
-        }
         val url = MesaCloud.connectionUrl(machine)
         if (url.isEmpty()) {
             toast(activity, "That machine has no Tailscale or LAN address.")

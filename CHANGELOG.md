@@ -2,6 +2,13 @@
 
 All user-facing Drivebay versions. Newest first.
 
+## 3.39.3 (not released)
+
+- Phone hosts now keep join requests. When one phone asks to join another phone, the request is saved on the host phone (10 minutes, like a computer) and listed under My devices, Join requests, with Approve and Deny. Approving issues the full-access token that the joining phone collects by polling. While a saved request waits, polling says "not approved yet" instead of "That approval request is gone." A newer request from the same device replaces its earlier waiting one. Requests survive the phone share restarting.
+- A phone can now ask to join another phone from My devices (the old "Join this phone from that phone" block is removed). The join password proof is still required, and the device key is checked when the host phone knows the joiner's registered key. A joiner that a trusted computer already approved still joins through the sponsored path without a second approval.
+- Join-request notification. When a new join request arrives, the phone shows a notification in the notification shade: "<device name> is trying to join your network." with Deny, Approve, and Review, in that order. Deny and Approve act from the notification without opening the app, then the notification shows the result. Review opens My devices, where the Join requests are at the top. Android 13+ uses the existing notification permission, and there is a "Join requests" notification channel. No pop-up dialog.
+- Windows tray: the tray checks this computer's own join requests and shows a Windows notification with the same text and Deny, Approve, Review buttons. Deny and Approve answer from the notification; Review opens Settings. The tray uses loopback-only endpoints `/api/link/tray/pending`, `/api/link/tray/approve`, and `/api/link/tray/deny`. Approve does the same as the Settings Approve button.
+
 ## 3.39.2 (not released)
 
 - Invited people can now be given access on more than one of your machines. Default: a person's device is trusted only on the machine that approved it. In Settings, My devices, People, each person has "Machines this person can use": the approving machine shows as locked, and you can tick other machines to trust that person there too, with the same folders (Shared read-only, their own folder, anything you granted), and untick to take it away. Android has the same under People, "Machines this person can use".

@@ -183,6 +183,14 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         MesaPanel.consume(this, intent)
+        reviewJoinRequests(intent)
+    }
+
+    /** Review on a join-request notification opens My devices, where the Join requests are listed. */
+    private fun reviewJoinRequests(intent: Intent?) {
+        if (intent?.getBooleanExtra(JoinRequestNotifier.EXTRA_REVIEW, false) != true) return
+        intent.removeExtra(JoinRequestNotifier.EXTRA_REVIEW)
+        window.decorView.post { MesaPanel.openJoinRequests(this) }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -223,6 +231,7 @@ class MainActivity : AppCompatActivity() {
         phoneShareBox = findViewById(R.id.phoneShareBox)
         MesaPanel.bind(this)
         MesaPanel.consume(this, intent)
+        reviewJoinRequests(intent)
         renderPhoneShare()
         if (CrashLog.hasUnseen(this)) {
             Toast.makeText(this, R.string.error_log_new, Toast.LENGTH_LONG).show()

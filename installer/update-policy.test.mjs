@@ -77,7 +77,7 @@ test("the repo manifest matches the server version and is not fetched from main"
   const text = fs.readFileSync(path.join(root, "version-manifest.json"), "utf8");
   const manifest = parseManifest(text);
   const installed = readInstalledVersion(fs.readFileSync(path.join(root, "VERSION.txt"), "utf8"));
-  assert.equal(installed, "3.39.2");
+  assert.equal(installed, "3.39.3");
   assert.equal(manifest.latest, installed);
   assert.equal(decideUpdate(installed, manifest).action, "none");
   const policy = fs.readFileSync(path.join(root, "app/src/lib/files/update-policy.mjs"), "utf8");
@@ -152,7 +152,7 @@ test("checks wait 12 hours unless forced, and a failed fetch keeps a required up
   assert.equal(calls, 0);
   assert.equal(held, previous);
 
-  const upgraded = await checkDesktopUpdate("3.39.2", {
+  const upgraded = await checkDesktopUpdate("3.39.3", {
     now: now + 1000,
     previous: { ...previous, version: "3.37.2" },
     fetchImpl: async () => {
@@ -161,7 +161,7 @@ test("checks wait 12 hours unless forced, and a failed fetch keeps a required up
     },
   });
   assert.equal(calls, 0);
-  assert.equal(upgraded.version, "3.39.2");
+  assert.equal(upgraded.version, "3.39.3");
   assert.equal(upgraded.action, "optional");
   assert.notEqual(upgraded, previous);
 
