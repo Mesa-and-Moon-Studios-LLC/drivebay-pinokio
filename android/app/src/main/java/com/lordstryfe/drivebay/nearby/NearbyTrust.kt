@@ -3,8 +3,8 @@ package com.lordstryfe.drivebay.nearby
 import org.json.JSONObject
 
 /**
- * Pure rules for Nearby (Bluetooth) mutual authentication, duplicate-link tie-breaking,
- * and the Nearby row label (3.40.3 / 3.40.4).
+ * Pure rules for Nearby (Bluetooth) mutual authentication, liveness, duplicate-link
+ * resolution, and the Nearby row label (3.40.3 / 3.40.4 / 3.40.5).
  * Kept free of Android types so JVM unit tests can cover them directly.
  */
 object NearbyTrust {
@@ -13,8 +13,21 @@ object NearbyTrust {
     const val KEY_MISMATCH = "key-mismatch"
     const val BAD_SIGNATURE = "bad-signature"
 
-    /** How often a Nearby screen re-sends auth on sessions that are not authenticated yet. */
+    /** How often a Nearby screen pings live sessions and retries unauthenticated auth (3.40.5). */
+    const val HEARTBEAT_MS = 3000L
+
+    /** Keep for existing tests/callers. */
     const val RETRY_MS = 5000L
+
+    /** A session with no received frames for this long is considered stale/dead (3.40.5). */
+    const val STALE_MS = 7000L
+
+    enum class DupDecision(val replaceExisting: Boolean, val reason: String) {
+        REPLACE_STALE(true, "stale-existing"),
+        KEEP_AUTH(false, "existing-authenticated"),
+        REPLACE_CANONICAL(true, "canonical"),
+        DROP_NON_CANONICAL(false, "non-canonical"),
+    }
 
     /**
      * Why this phone refuses a peer's auth, or null when it accepts.
@@ -48,6 +61,29 @@ object NearbyTrust {
         val newCanonical = isCanonicalLink(selfId, peerId, newIsCentral)
         val existingCanonical = isCanonicalLink(selfId, peerId, existingIsCentral)
         return newCanonical && !existingCanonical
+    }
+
+    /**
+     * Full duplicate-link decision (3.40.5):
+     * 1. A dead/stale existing session NEVER wins -> REPLACE_STALE.
+     * 2. A live authenticated session is kept -> KEEP_AUTH.
+     * 3. Between two live unauthenticated sessions, apply the deterministic canonical tie-breaker.
+     */
+    fun dupDecision(
+        selfId: String,
+        peerId: String,
+        existingIsCentral: Boolean,
+        existingLive: Boolean,
+        existingAuthenticated: Boolean,
+        newIsCentral: Boolean,
+    ): DupDecision {
+        if (!existingLive) return DupDecision.REPLACE_STALE
+        if (existingAuthenticated) return DupDecision.KEEP_AUTH
+        return if (preferNewLink(selfId, peerId, existingIsCentral, newIsCentral)) {
+            DupDecision.REPLACE_CANONICAL
+        } else {
+            DupDecision.DROP_NON_CANONICAL
+        }
     }
 
     /** Look up [machineId]'s registered public key in a saved mesa-devices-cache JSON string. */

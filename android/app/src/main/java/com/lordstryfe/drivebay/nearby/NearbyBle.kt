@@ -104,6 +104,25 @@ object NearbyBle {
         runCatching { server?.close() }
         server = null
         serverPeers.clear(); subscribed.clear(); seen.clear(); queues.clear(); opened.clear(); earlyFrames.clear()
+        NearbyEngine.clearAllSessions()
+    }
+
+    /** True only when [linkKey] is still tracked AND Android's BluetoothManager reports it connected (3.40.5). */
+    fun isConnected(linkKey: String): Boolean {
+        val addr = linkKey.substringAfter(':', "")
+        if (addr.isBlank()) return false
+        val bm = manager()
+        return if (linkKey.startsWith("c:")) {
+            if (!centrals.containsKey(addr)) return false
+            if (bm == null) return true
+            runCatching { bm.getConnectedDevices(BluetoothProfile.GATT).any { it.address == addr } }.getOrDefault(true)
+        } else if (linkKey.startsWith("p:")) {
+            if (!serverPeers.containsKey(addr) || !subscribed.contains(addr)) return false
+            if (bm == null) return true
+            runCatching { bm.getConnectedDevices(BluetoothProfile.GATT_SERVER).any { it.address == addr } }.getOrDefault(true)
+        } else {
+            true
+        }
     }
 
     private fun openServer() {
@@ -210,7 +229,7 @@ object NearbyBle {
                 centrals[key.removePrefix("c:")] = g
                 NearbyLog.add("ble-central-conn $key")
                 if (!g.requestMtu(517)) g.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 centrals.remove(g.device.address)
                 queues.remove(key)
                 credits.remove(key)
@@ -314,6 +333,7 @@ object NearbyBle {
                 subscribed.remove(device.address)
                 queues.remove(key)
                 credits.remove(key)
+                NearbyLog.add("ble-server-disc $key status=$status")
                 NearbyEngine.onLinkClosed(key)
             }
         }

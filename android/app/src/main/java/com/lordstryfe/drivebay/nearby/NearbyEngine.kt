@@ -99,6 +99,7 @@ object NearbyEngine {
         onSay = { say(it) },
         onChunk = { s, bytes -> onChunk(s, bytes) },
         onAppMessage = { s, t, o -> onAppMessage(s, t, o) },
+        isLinkConnected = { key -> NearbyBle.isConnected(key) },
     )
 
     fun attach(context: Context) {
@@ -129,6 +130,10 @@ object NearbyEngine {
 
     fun onLinkClosed(key: String) {
         core.onLinkClosed(key)
+    }
+
+    fun clearAllSessions() {
+        core.clearAll()
     }
 
     fun onLinkBytes(key: String, frame: ByteArray) {
@@ -205,11 +210,11 @@ object NearbyEngine {
             if (retryThread?.isAlive == true) return
             retryThread = thread(name = "drivebay-nearby-reauth", isDaemon = true) {
                 while (screenOpen) {
-                    Thread.sleep(NearbyTrust.RETRY_MS)
+                    Thread.sleep(NearbyTrust.HEARTBEAT_MS)
                     if (!screenOpen) break
                     worker.execute {
-                        runCatching { core.retryUnauthenticated() }
-                            .onFailure { NearbyLog.add("retry error: ${it.message}") }
+                        runCatching { core.heartbeatAndSweep() }
+                            .onFailure { NearbyLog.add("heartbeat error: ${it.message}") }
                     }
                 }
             }

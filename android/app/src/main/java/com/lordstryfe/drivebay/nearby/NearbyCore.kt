@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Storage and identity hooks for [NearbyCore], so Android uses SharedPreferences/CredentialVault/
- * PhoneShareStore while JVM unit tests can run two independent phones in memory (3.40.4).
+ * PhoneShareStore while JVM unit tests can run two independent phones in memory (3.40.4 / 3.40.5).
  */
 interface NearbyStore {
     fun selfId(): String
@@ -26,8 +26,8 @@ interface NearbyStore {
 }
 
 /**
- * Pure-JVM session, handshake, duplicate-link tie-breaking, mutual authentication,
- * trust-change re-auth, and reciprocal-grant core for Nearby (3.40.4).
+ * Pure-JVM session, handshake, liveness/heartbeat, stale-eviction, duplicate-link resolution,
+ * mutual authentication, trust-change re-auth, and reciprocal-grant core for Nearby (3.40.5).
  */
 class NearbyCore(
     private val store: NearbyStore,
@@ -36,13 +36,15 @@ class NearbyCore(
     private val onSay: (String) -> Unit = {},
     private val onChunk: (Session, ByteArray) -> Unit = { _, _ -> },
     private val onAppMessage: (Session, String, JSONObject) -> Unit = { _, _, _ -> },
+    private val now: () -> Long = { System.currentTimeMillis() },
+    private val isLinkConnected: (String) -> Boolean = { true },
 ) {
     class Incoming(val xfer: Int, val name: String, val size: Long, val sha: String, val count: Int, val via: String) {
         val parts = HashMap<Int, ByteArray>()
         var got = 0L
     }
 
-    class Session(val link: NearbyEngine.Link) {
+    class Session(val link: NearbyEngine.Link, createdAtMs: Long) {
         val reasm = NearbyFraming.Reassembler()
         val eph = NearbyCrypto.newEph()
         var selfHello: NearbyHello? = null
@@ -63,6 +65,8 @@ class NearbyCore(
         var localReject = ""
         /** Short diagnostic line shown under the row when not authenticated (3.40.4). */
         var detail = ""
+        /** Timestamp (ms) of the last received frame (or open time before first frame) (3.40.5). */
+        @Volatile var lastRxMs: Long = createdAtMs
         var msgId = 1
         var pollId = ""
         var pollSecret = ""
@@ -95,8 +99,11 @@ class NearbyCore(
 
     private fun shortId(id: String) = if (id.length <= 8) id else id.take(8)
 
+    fun isSessionLive(s: Session): Boolean =
+        isLinkConnected(s.link.key) && (now() - s.lastRxMs < NearbyTrust.STALE_MS)
+
     fun onLinkOpen(link: NearbyEngine.Link) {
-        val s = Session(link)
+        val s = Session(link, now())
         sessions[link.key] = s
         val hello = NearbyHello(
             machineId = store.selfId(),
@@ -123,9 +130,24 @@ class NearbyCore(
         }
     }
 
+    /** Drop every session (called when Nearby BLE stops so no zombie sessions survive across restarts). */
+    fun clearAll() {
+        val all = sessions.values.toList()
+        sessions.clear()
+        for (s in all) {
+            s.polling = false
+            runCatching { s.link.close() }
+        }
+        if (all.isNotEmpty()) {
+            log("clear-all count=${all.size}")
+            onChanged()
+        }
+    }
+
     /** Reassemble a frame; returns (session, kind, bytes) when a full message is ready. */
     fun acceptFrame(key: String, frame: ByteArray): Triple<Session, Int, ByteArray>? {
         val s = sessions[key] ?: return null
+        s.lastRxMs = now()
         val done = synchronized(s.lock) { s.reasm.accept(frame) } ?: return null
         return Triple(s, done.first, done.second)
     }
@@ -148,6 +170,7 @@ class NearbyCore(
 
     fun handleMessage(s: Session, kind: Int, bytes: ByteArray) {
         if (sessions[s.link.key] !== s) return
+        s.lastRxMs = now()
         if (kind == NearbyFraming.KIND_CHUNK) { onChunk(s, bytes); return }
         if (s.key == null) {
             val hello = runCatching { NearbyHello.fromJson(JSONObject(String(bytes, Charsets.UTF_8))) }.getOrNull()
@@ -166,6 +189,8 @@ class NearbyCore(
         val o = runCatching { JSONObject(String(plain, Charsets.UTF_8)) }.getOrNull() ?: return
         val t = o.optString("t")
         when (t) {
+            "ping" -> onPing(s, o)
+            "pong" -> onPong(s, o)
             "auth" -> onAuth(s, o)
             "auth-ok" -> onAuthOk(s, o)
             "auth-reject" -> onAuthReject(s, o)
@@ -173,6 +198,17 @@ class NearbyCore(
             "error" -> onSay(o.optString("error").ifBlank { "The other device refused." })
             else -> onAppMessage(s, t, o)
         }
+    }
+
+    private fun onPing(s: Session, o: JSONObject) {
+        val peer = s.peerHello ?: return
+        sendSealed(s, JSONObject().put("t", "pong").put("ts", o.optLong("ts")))
+        log("pong-out ${s.link.key} -> ${shortId(peer.machineId)}")
+    }
+
+    private fun onPong(s: Session, o: JSONObject) {
+        val peer = s.peerHello ?: return
+        log("pong-in ${s.link.key} peer=${shortId(peer.machineId)}")
     }
 
     private fun onHello(s: Session, peer: NearbyHello) {
@@ -195,23 +231,28 @@ class NearbyCore(
             return
         }
 
-        // Both phones scan and advertise, so the same pair can end up with two BLE links.
-        // Use a deterministic tie-breaker so BOTH phones keep the exact same link (3.40.4).
+        // Duplicate-link resolution (3.40.5): never let a stale/dead session beat a fresh one,
+        // prefer a live authenticated session, and use the deterministic canonical tie-breaker
+        // between two live unauthenticated sessions.
         val existing = sessions.values.firstOrNull { it !== s && it.peerHello?.machineId == peer.machineId }
         if (existing != null) {
-            val replace = NearbyTrust.preferNewLink(
-                me.machineId,
-                peer.machineId,
-                isCentralKey(existing.link.key),
-                isCentralKey(s.link.key),
+            val live = isSessionLive(existing)
+            val age = now() - existing.lastRxMs
+            val decision = NearbyTrust.dupDecision(
+                selfId = me.machineId,
+                peerId = peer.machineId,
+                existingIsCentral = isCentralKey(existing.link.key),
+                existingLive = live,
+                existingAuthenticated = existing.authenticated,
+                newIsCentral = isCentralKey(s.link.key),
             )
-            if (replace) {
-                log("dup-replace peer=${shortId(peer.machineId)} drop=${existing.link.key} keep=${s.link.key}")
+            if (decision.replaceExisting) {
+                log("dup-replace reason=${decision.reason} peer=${shortId(peer.machineId)} drop=${existing.link.key}(age=${age}ms) keep=${s.link.key}")
                 sessions.remove(existing.link.key, existing)
                 existing.polling = false
                 existing.link.close()
             } else {
-                log("dup-drop peer=${shortId(peer.machineId)} keep=${existing.link.key} drop=${s.link.key}")
+                log("dup-drop reason=${decision.reason} peer=${shortId(peer.machineId)} keep=${existing.link.key}(age=${age}ms) drop=${s.link.key}")
                 sessions.remove(s.link.key, s)
                 s.link.close()
                 return
@@ -281,7 +322,7 @@ class NearbyCore(
         val t = s.transcript ?: return
         val reason = checkPeerAuth(s, o.optString("sig"))
         if (reason != null) {
-            log("auth-reject-out ${s.link.key} peer=${shortId(peer.machineId)} reason=$reason")
+            log("auth-recv-reject ${s.link.key} peer=${shortId(peer.machineId)} reason=$reason")
             s.localReject = reason
             updateDetail(s)
             sendSealed(s, JSONObject().put("t", "auth-reject").put("reason", reason))
@@ -297,7 +338,7 @@ class NearbyCore(
         } else {
             updateDetail(s)
         }
-        log("auth-accept ${s.link.key} peer=${shortId(peer.machineId)} mutual=${s.authenticated}")
+        log("auth-recv-ok ${s.link.key} peer=${shortId(peer.machineId)} mutual=${s.authenticated}")
         val priv = store.privateKey()
         if (priv.isNotBlank()) {
             s.sentAuthOk = true
@@ -315,7 +356,7 @@ class NearbyCore(
         val t = s.transcript ?: return
         val reason = checkPeerAuth(s, o.optString("sig"))
         if (reason != null) {
-            log("auth-ok-reject ${s.link.key} peer=${shortId(peer.machineId)} reason=$reason")
+            log("auth-ok-recv-reject ${s.link.key} peer=${shortId(peer.machineId)} reason=$reason")
             s.localReject = reason
             updateDetail(s)
             sendSealed(s, JSONObject().put("t", "auth-reject").put("reason", reason))
@@ -328,7 +369,7 @@ class NearbyCore(
         s.peerReject = ""
         s.localReject = ""
         s.detail = ""
-        log("auth-ok-accept ${s.link.key} peer=${shortId(peer.machineId)}")
+        log("auth-ok-recv-ok ${s.link.key} peer=${shortId(peer.machineId)}")
         if (!s.sentAuthOk) {
             val priv = store.privateKey()
             if (priv.isNotBlank()) {
@@ -376,12 +417,31 @@ class NearbyCore(
         onChanged()
     }
 
-    /** Periodic retry while the Nearby screen is open. */
-    fun retryUnauthenticated() {
+    /**
+     * Periodic sweep + heartbeat + auth retry (called every ~3 s while Nearby is open, 3.40.5):
+     * 1. Evict any session that has disconnected or gone silent for >= STALE_MS.
+     * 2. Send a sealed ping on live sessions so liveness is continuously confirmed.
+     * 3. Re-send auth on live unauthenticated sessions.
+     */
+    fun heartbeatAndSweep() {
         var dirty = false
-        for (s in sessions.values) {
+        val tNow = now()
+        for (s in sessions.values.toList()) {
+            val conn = isLinkConnected(s.link.key)
+            val age = tNow - s.lastRxMs
+            if (!conn || age >= NearbyTrust.STALE_MS) {
+                log("stale-evict ${s.link.key} peer=${shortId(s.peerHello?.machineId.orEmpty())} age=${age}ms conn=$conn")
+                sessions.remove(s.link.key, s)
+                s.polling = false
+                runCatching { s.link.close() }
+                dirty = true
+                continue
+            }
             val peer = s.peerHello ?: continue
             if (s.key == null) continue
+            sendSealed(s, JSONObject().put("t", "ping").put("ts", tNow))
+            log("ping-out ${s.link.key} -> ${shortId(peer.machineId)}")
+
             val wasJoined = s.joined
             s.joined = store.isJoined(peer.machineId)
             val trusts = s.joined || store.trustedInbound(peer.machineId)
@@ -401,6 +461,9 @@ class NearbyCore(
         }
         if (dirty) onChanged()
     }
+
+    /** Backwards-compatible alias for heartbeatAndSweep(). */
+    fun retryUnauthenticated() = heartbeatAndSweep()
 
     /**
      * Reciprocal grant over the Nearby link: the joiner, now holding a full grant from the host,

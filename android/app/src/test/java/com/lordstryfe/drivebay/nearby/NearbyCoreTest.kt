@@ -252,4 +252,129 @@ class NearbyCoreTest {
         assertTrue(lines.last().endsWith("line-120"))
         assertNotNull(NearbyLog.dump())
     }
+
+    @Test fun staleKeptSessionWithRotatingMacIsReplacedAndBothAuthenticate() {
+        // Exact failure from the 3.40.4 real-phone logs:
+        // S25 (phone-19 < phone-d0) holds a stale canonical central session c:44:FB:8E:74:3A:F3,
+        // while S23 (phone-d0) reconnects with rotating BLE MACs.
+        val s25Key = newKey()
+        val s23Key = newKey()
+        val s25Store = FakeStore("phone-19", "SM-S938U1", s25Key).apply {
+            joined += "phone-d0"
+            inboundScopes["phone-d0"] = "full"
+            devicesCacheJson = cacheJson("phone-d0" to s23Key.pub)
+        }
+        val s23Store = FakeStore("phone-d0", "SM-S918U1", s23Key).apply {
+            joined += "phone-19"
+            inboundScopes["phone-19"] = "full"
+            devicesCacheJson = cacheJson("phone-19" to s25Key.pub)
+        }
+        var clock = 1_000_000L
+        val connectedLinks = mutableSetOf("c:44:FB:8E:74:3A:F3", "p:old-s25", "c:5A:AB:F0:5C:AD:55", "p:7B:41:93:D6:98:24")
+        val s25Logs = mutableListOf<String>()
+        val s25 = NearbyCore(s25Store, log = { s25Logs += it }, now = { clock }, isLinkConnected = { it in connectedLinks })
+        val s23 = NearbyCore(s23Store, log = {}, now = { clock }, isLinkConnected = { it in connectedLinks })
+
+        // 1. Old session opens and exchanges hello, then goes silently dead (no frames for 8 s).
+        val staleWire = Wire(s25, s23, "c:44:FB:8E:74:3A:F3", "p:old-s25")
+        staleWire.openBoth()
+        // Deliver S23's hello to S25 so S25 registers peer phone-d0 on c:44:FB:8E:74:3A:F3, then drop the wire silently!
+        while (staleWire.bToA.isNotEmpty()) s25.onLinkBytes(staleWire.aLink.key, staleWire.bToA.removeFirst())
+        // S23's old session closed long ago
+        s23.onLinkClosed("p:old-s25")
+
+        // Advance time past STALE_MS (7000ms) with no traffic on c:44:FB:8E:74:3A:F3.
+        clock += NearbyTrust.STALE_MS + 1000L
+
+        // 2. S23 reconnects with a brand-new rotated MAC (new link: S25 is c:5A:AB..., S23 is p:7B:41...).
+        val freshWire = Wire(s25, s23, "c:5A:AB:F0:5C:AD:55", "p:7B:41:93:D6:98:24")
+        freshWire.openBoth()
+        drainAll(freshWire)
+
+        assertTrue("stale session must be closed", staleWire.closed)
+        assertFalse("fresh session must stay open", freshWire.closed)
+        assertTrue("log should note stale-existing replacement", s25Logs.any { it.contains("dup-replace reason=stale-existing") })
+        assertEquals(1, s25.peers().size)
+        assertEquals(1, s23.peers().size)
+        assertTrue("S25 must reach authenticated", s25.peers()[0].authenticated)
+        assertTrue("S23 must reach authenticated", s23.peers()[0].authenticated)
+    }
+
+    @Test fun heartbeatKeepsLiveSessionAliveAndEvictsSilentOrDisconnectedSession() {
+        val s25Key = newKey()
+        val s23Key = newKey()
+        val s25Store = FakeStore("phone-19", "SM-S938U1", s25Key).apply {
+            joined += "phone-d0"
+            devicesCacheJson = cacheJson("phone-d0" to s23Key.pub)
+        }
+        val s23Store = FakeStore("phone-d0", "SM-S918U1", s23Key).apply {
+            joined += "phone-19"
+            devicesCacheJson = cacheJson("phone-19" to s25Key.pub)
+        }
+        var clock = 2_000_000L
+        var s25Conn = true
+        val logs = mutableListOf<String>()
+        val s25 = NearbyCore(s25Store, log = { logs += it }, now = { clock }, isLinkConnected = { s25Conn })
+        val s23 = NearbyCore(s23Store, log = {}, now = { clock })
+        val wire = Wire(s25, s23, "c:live", "p:live")
+        wire.openBoth()
+        drainAll(wire)
+        assertTrue(s25.peers()[0].authenticated)
+
+        // Advance 3 s -> heartbeat ping/pong keeps session alive.
+        clock += NearbyTrust.HEARTBEAT_MS
+        s25.heartbeatAndSweep()
+        drainAll(wire)
+        assertEquals(1, s25.peers().size)
+        assertTrue(logs.any { it.contains("ping-out") })
+        assertTrue(logs.any { it.contains("pong-in") })
+
+        // Advance another 8 s with no pong delivered -> sweep evicts stale session.
+        clock += NearbyTrust.STALE_MS + 1000L
+        s25.heartbeatAndSweep()
+        assertTrue(wire.closed)
+        assertEquals(0, s25.peers().size)
+        assertTrue(logs.any { it.contains("stale-evict") })
+
+        // Also test GATT disconnect flag eviction even before STALE_MS.
+        s25Conn = true
+        val wire2 = Wire(s25, s23, "c:live2", "p:live2")
+        wire2.openBoth()
+        drainAll(wire2)
+        assertEquals(1, s25.peers().size)
+        s25Conn = false
+        s25.heartbeatAndSweep()
+        assertEquals(0, s25.peers().size)
+    }
+
+    @Test fun liveAuthenticatedSessionIsKeptOverNewDuplicateLink() {
+        val s25Key = newKey()
+        val s23Key = newKey()
+        val s25Store = FakeStore("phone-19", "SM-S938U1", s25Key).apply {
+            joined += "phone-d0"
+            devicesCacheJson = cacheJson("phone-d0" to s23Key.pub)
+        }
+        val s23Store = FakeStore("phone-d0", "SM-S918U1", s23Key).apply {
+            joined += "phone-19"
+            devicesCacheJson = cacheJson("phone-19" to s25Key.pub)
+        }
+        val clock = 3_000_000L
+        val logs = mutableListOf<String>()
+        val s25 = NearbyCore(s25Store, log = { logs += it }, now = { clock })
+        val s23 = NearbyCore(s23Store, log = { logs += it }, now = { clock })
+
+        // Non-canonical link becomes authenticated first.
+        val first = Wire(s25, s23, "p:first", "c:first")
+        first.openBoth()
+        drainAll(first)
+        assertTrue(s25.peers()[0].authenticated)
+
+        // A second link arrives while the first is live and authenticated -> keep the authenticated one!
+        val second = Wire(s25, s23, "c:second", "p:second")
+        second.openBoth()
+        drainAll(second)
+        assertFalse(first.closed)
+        assertTrue(second.closed)
+        assertTrue(logs.any { it.contains("dup-drop reason=existing-authenticated") })
+    }
 }
