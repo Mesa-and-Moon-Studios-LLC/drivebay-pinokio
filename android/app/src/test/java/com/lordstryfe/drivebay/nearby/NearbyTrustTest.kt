@@ -1,0 +1,69 @@
+package com.lordstryfe.drivebay.nearby
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NearbyTrustTest {
+    @Test fun acceptsOnlyKnownKeyMatchingHelloValidSignatureAndTrust() {
+        assertNull(NearbyTrust.authRejectReason("KEY", "KEY", true, true))
+        assertNull(NearbyTrust.authRejectReason("KEY", "", true, true))
+    }
+
+    @Test fun rejectReasonsSayWhy() {
+        assertEquals(NearbyTrust.UNKNOWN_KEY, NearbyTrust.authRejectReason(null, "KEY", true, true))
+        assertEquals(NearbyTrust.UNKNOWN_KEY, NearbyTrust.authRejectReason("", "KEY", true, true))
+        assertEquals(NearbyTrust.KEY_MISMATCH, NearbyTrust.authRejectReason("KEY", "OTHER", true, true))
+        assertEquals(NearbyTrust.BAD_SIGNATURE, NearbyTrust.authRejectReason("KEY", "KEY", false, true))
+        assertEquals(NearbyTrust.NOT_TRUSTED, NearbyTrust.authRejectReason("KEY", "KEY", true, false))
+    }
+
+    @Test fun trustIsCheckedAfterTheSignatureSoAStrangerLearnsNothingExtra() {
+        // A bad signature is reported as such even when the peer is also not trusted.
+        assertEquals(NearbyTrust.BAD_SIGNATURE, NearbyTrust.authRejectReason("KEY", "KEY", false, false))
+    }
+
+    @Test fun refusalTextExplainsNotTrusted() {
+        assertEquals("SM-S918U1 doesn't trust this phone yet. Tap Join to ask again.",
+            NearbyTrust.refusalText("SM-S918U1", NearbyTrust.NOT_TRUSTED))
+        assertTrue(NearbyTrust.refusalText("SM-S918U1", NearbyTrust.UNKNOWN_KEY)!!.contains("device key"))
+        assertNull(NearbyTrust.refusalText("SM-S918U1", "whatever"))
+    }
+
+    @Test fun trustChangeKeysTriggerReauth() {
+        assertTrue(NearbyTrust.isTrustKey("link-abc"))
+        assertTrue(NearbyTrust.isTrustKey("link-scope-abc"))
+        assertTrue(NearbyTrust.isTrustKey("nearby-pub-abc"))
+        assertTrue(NearbyTrust.isTrustKey("reciprocal-abc"))
+        assertTrue(NearbyTrust.isTrustKey(null))
+        assertFalse(NearbyTrust.isTrustKey("mesa-dek"))
+        assertFalse(NearbyTrust.isTrustKey("phone-host-join-requests"))
+    }
+
+    @Test fun reauthOnlyOnLiveSessionsNotYetAuthenticated() {
+        assertTrue(NearbyTrust.shouldSendAuth(hasSessionKey = true, authenticated = false))
+        assertFalse(NearbyTrust.shouldSendAuth(hasSessionKey = true, authenticated = true))
+        assertFalse(NearbyTrust.shouldSendAuth(hasSessionKey = false, authenticated = false))
+        assertEquals(5000L, NearbyTrust.RETRY_MS)
+    }
+
+    @Test fun stateLabelKeepsTrustedAndNotJoined() {
+        assertEquals("Trusted", NearbyTrust.stateLabel("S23", authenticated = true, joined = true, peerRefused = true))
+        assertEquals("Not joined", NearbyTrust.stateLabel("S23", authenticated = false, joined = false, peerRefused = false))
+        assertEquals("Joined, waiting for it to recognize this phone",
+            NearbyTrust.stateLabel("S23", authenticated = false, joined = true, peerRefused = false))
+    }
+
+    @Test fun stateLabelAsksToJoinAgainWhenPeerRefused() {
+        assertEquals("S23 doesn't trust this phone yet. Tap Join to ask again.",
+            NearbyTrust.stateLabel("S23", authenticated = false, joined = true, peerRefused = true))
+        assertEquals("S23 doesn't trust this phone yet. Tap Join to ask again.",
+            NearbyTrust.rowText("S23", "Android", authenticated = false, joined = true, peerRefused = true))
+        assertEquals("S23 (Android) - Trusted",
+            NearbyTrust.rowText("S23", "Android", authenticated = true, joined = true, peerRefused = false))
+        assertEquals("S23 (Android) - Joined, waiting for it to recognize this phone",
+            NearbyTrust.rowText("S23", "Android", authenticated = false, joined = true, peerRefused = false))
+    }
+}

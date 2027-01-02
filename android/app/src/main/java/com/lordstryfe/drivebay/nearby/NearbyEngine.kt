@@ -10,6 +10,7 @@ import com.lordstryfe.drivebay.MediaStoreSaver
 import com.lordstryfe.drivebay.MesaJoin
 import com.lordstryfe.drivebay.MesaSponsor
 import com.lordstryfe.drivebay.MesaVault
+import com.lordstryfe.drivebay.PhoneShareAuth
 import com.lordstryfe.drivebay.PhoneShareService
 import com.lordstryfe.drivebay.PhoneShareStore
 import org.json.JSONObject
@@ -46,6 +47,8 @@ object NearbyEngine {
         val platform: String,
         var joined: Boolean,
         var authenticated: Boolean,
+        /** The peer refused our auth (3.40.3), so it does not trust this phone back yet. */
+        var peerRefused: Boolean = false,
         var status: String = "",
         var progress: Int = -1,
     )
@@ -65,6 +68,8 @@ object NearbyEngine {
         var key: ByteArray? = null
         var authenticated = false
         var joined = false
+        /** Last reason the peer gave for refusing our auth, or "" (3.40.3). */
+        var peerReject = ""
         var msgId = 1
         var pollId = ""
         var pollSecret = ""
@@ -86,7 +91,7 @@ object NearbyEngine {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "drivebay-nearby").apply { isDaemon = true } }
     private var nextXfer = 1
 
-    fun attach(context: Context) { app = context.applicationContext; MesaSponsor.attach(context) }
+    fun attach(context: Context) { app = context.applicationContext; MesaSponsor.attach(context); watchTrust(context.applicationContext) }
 
     private fun prefs(c: Context) = c.getSharedPreferences("drivebay_mesa", Context.MODE_PRIVATE)
     fun selfId(): String = app?.let { prefs(it).getString("machineId", "") }.orEmpty()
@@ -99,7 +104,7 @@ object NearbyEngine {
 
     fun peers(): List<Peer> = sessions.values.mapNotNull { s ->
         val h = s.peerHello ?: return@mapNotNull null
-        Peer(s.link.key, h.machineId, h.name, h.platform, s.joined, s.authenticated)
+        Peer(s.link.key, h.machineId, h.name, h.platform, s.joined, s.authenticated, s.peerReject.isNotBlank())
     }.sortedBy { it.name }
 
     private fun changed() { listener?.let { l -> runCatching { l.onPeersChanged() } } }
@@ -151,6 +156,9 @@ object NearbyEngine {
         val o = runCatching { JSONObject(String(plain, Charsets.UTF_8)) }.getOrNull() ?: return
         when (o.optString("t")) {
             "auth" -> onAuth(s, o)
+            "auth-ok" -> onAuthOk(s, o)
+            "auth-reject" -> onAuthReject(s, o)
+            "reciprocal" -> onReciprocal(s, o)
             "join" -> onJoin(s, o)
             "join-result" -> onJoinResult(s, o)
             "poll" -> onPoll(s, o)
@@ -177,10 +185,7 @@ object NearbyEngine {
         s.key = NearbyCrypto.sessionKey(shared, t)
         s.joined = isJoined(peer.machineId)
         // Already trust each other? Prove identity with the device key.
-        if (s.joined || knownPublicKey(peer.machineId) != null || trustedInbound(peer.machineId)) {
-            sendSealed(s, JSONObject().put("t", "auth").put("sig",
-                NearbyCrypto.sign(privateKey(), NearbyCrypto.authMessage(t, me.machineId, peer.machineId))))
-        }
+        if (s.joined || knownPublicKey(peer.machineId) != null || trustedInbound(peer.machineId)) sendAuth(s)
         changed()
     }
 
@@ -207,16 +212,169 @@ object NearbyEngine {
         return null
     }
 
+    /** Prove this phone's identity to the peer with the device key. Safe to repeat. */
+    private fun sendAuth(s: Session) {
+        val peer = s.peerHello ?: return
+        val t = s.transcript ?: return
+        if (s.key == null) return
+        val priv = privateKey().ifBlank { return }
+        sendSealed(s, JSONObject().put("t", "auth").put("sig",
+            NearbyCrypto.sign(priv, NearbyCrypto.authMessage(t, selfId(), peer.machineId))))
+    }
+
+    /** Checks a peer signature over this link. Returns the refusal reason, or null when it is good. */
+    private fun checkPeerAuth(s: Session, sig: String): String? {
+        val peer = s.peerHello ?: return NearbyTrust.UNKNOWN_KEY
+        val t = s.transcript ?: return NearbyTrust.UNKNOWN_KEY
+        val known = knownPublicKey(peer.machineId)
+        val sigOk = !known.isNullOrBlank() &&
+            NearbyCrypto.verify(known, NearbyCrypto.authMessage(t, peer.machineId, selfId()), sig)
+        val trusts = isJoined(peer.machineId) || trustedInbound(peer.machineId)
+        return NearbyTrust.authRejectReason(known, peer.publicKey, sigOk, trusts)
+    }
+
     private fun onAuth(s: Session, o: JSONObject) {
         val peer = s.peerHello ?: return
         val t = s.transcript ?: return
-        val known = knownPublicKey(peer.machineId)
-        // Only a key we already know counts. The key in the hello must be that same key.
-        if (known.isNullOrBlank()) return
-        if (peer.publicKey.isNotBlank() && peer.publicKey != known) return
-        if (!NearbyCrypto.verify(known, NearbyCrypto.authMessage(t, peer.machineId, selfId()), o.optString("sig"))) return
-        if (!(isJoined(peer.machineId) || trustedInbound(peer.machineId))) return
+        val reason = checkPeerAuth(s, o.optString("sig"))
+        if (reason != null) {
+            // Tell the peer why, so it does not sit on "waiting" forever (3.40.3).
+            sendSealed(s, JSONObject().put("t", "auth-reject").put("reason", reason))
+            return
+        }
         s.authenticated = true
+        s.peerReject = ""
+        // Answer with our own proof so the peer's session becomes authenticated too.
+        val priv = privateKey()
+        if (priv.isNotBlank()) {
+            sendSealed(s, JSONObject().put("t", "auth-ok").put("sig",
+                NearbyCrypto.sign(priv, NearbyCrypto.authMessage(t, selfId(), peer.machineId))))
+        }
+        changed()
+    }
+
+    /** The peer accepted our auth and proved itself back. Same checks as an incoming auth. */
+    private fun onAuthOk(s: Session, o: JSONObject) {
+        val reason = checkPeerAuth(s, o.optString("sig"))
+        if (reason != null) {
+            s.peerReject = reason
+            changed()
+            return
+        }
+        s.authenticated = true
+        s.peerReject = ""
+        changed()
+    }
+
+    private fun onAuthReject(s: Session, o: JSONObject) {
+        val peer = s.peerHello ?: return
+        if (s.authenticated) return
+        s.peerReject = o.optString("reason").ifBlank { NearbyTrust.NOT_TRUSTED }
+        s.joined = isJoined(peer.machineId)
+        changed()
+    }
+
+    // ---- trust changes (3.40.3) ----
+
+    private val trustListeners = ArrayList<android.content.SharedPreferences.OnSharedPreferenceChangeListener>()
+    private var retryThread: Thread? = null
+    @Volatile private var screenOpen = false
+
+    /** Watch saved trust (link credentials, nearby keys, trusted pairs) and re-check live sessions when it changes. */
+    private fun watchTrust(c: Context) {
+        if (trustListeners.isNotEmpty()) return
+        val vault = c.getSharedPreferences("drivebay_vault", Context.MODE_PRIVATE)
+        val share = c.getSharedPreferences("drivebay_phone_share", Context.MODE_PRIVATE)
+        val l1 = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (NearbyTrust.isTrustKey(key)) trustChanged()
+        }
+        val l2 = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "pairs") trustChanged()
+        }
+        vault.registerOnSharedPreferenceChangeListener(l1)
+        share.registerOnSharedPreferenceChangeListener(l2)
+        trustListeners += l1
+        trustListeners += l2
+    }
+
+    /** Local trust changed: refresh each live session and re-send auth where it is not authenticated. */
+    fun trustChanged() = worker.execute {
+        for (s in sessions.values) {
+            val peer = s.peerHello ?: continue
+            if (s.key == null) continue
+            s.joined = isJoined(peer.machineId)
+            if (s.authenticated && !(s.joined || trustedInbound(peer.machineId))) s.authenticated = false
+            if (NearbyTrust.shouldSendAuth(true, s.authenticated)) sendAuth(s)
+        }
+        changed()
+    }
+
+    /** The Nearby screen is open: retry auth every few seconds on sessions that are not authenticated. */
+    fun setScreenOpen(open: Boolean) {
+        screenOpen = open
+        if (!open) return
+        synchronized(this) {
+            if (retryThread?.isAlive == true) return
+            retryThread = thread(name = "drivebay-nearby-reauth", isDaemon = true) {
+                while (screenOpen) {
+                    Thread.sleep(NearbyTrust.RETRY_MS)
+                    if (!screenOpen) break
+                    worker.execute {
+                        for (s in sessions.values) {
+                            val peer = s.peerHello ?: continue
+                            if (s.key == null) continue
+                            s.joined = isJoined(peer.machineId)
+                            if (s.authenticated && !(s.joined || trustedInbound(peer.machineId))) {
+                                s.authenticated = false
+                                changed()
+                            }
+                            if (NearbyTrust.shouldSendAuth(true, s.authenticated) &&
+                                (s.joined || trustedInbound(peer.machineId) || knownPublicKey(peer.machineId) != null)
+                            ) sendAuth(s)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Reciprocal grant over the Nearby link, like the network reciprocal offer: the joiner, now holding a
+     * full grant from the host, gives the host a token for the joiner and trusts the host inbound.
+     */
+    private fun offerReciprocal(s: Session, peer: NearbyHello) {
+        val c = app ?: return
+        val priv = privateKey().ifBlank { return }
+        val vault = CredentialVault(c)
+        val existing = vault.load("reciprocal-" + peer.machineId).orEmpty()
+        val token = if (PhoneShareAuth.looksLikeToken(existing)) existing else PhoneShareAuth.generateToken()
+        vault.save("reciprocal-" + peer.machineId, token)
+        PhoneShareStore(c).upsertTrustedPair(peer.name, token, peer.machineId)
+        val issuedAt = java.time.Instant.now().toString()
+        sendSealed(s, JSONObject().put("t", "reciprocal")
+            .put("accessToken", token).put("issuedAt", issuedAt).put("hostKey", selfPublicKey())
+            .put("signature", MesaJoin.reciprocalSignature(priv, peer.machineId, selfId(), token, issuedAt)))
+    }
+
+    private fun onReciprocal(s: Session, o: JSONObject) {
+        val peer = s.peerHello ?: return
+        val c = app ?: return
+        // Only a machine this phone already trusts (gave a full grant to) can offer a reciprocal grant.
+        if (!trustedInbound(peer.machineId)) return
+        val token = o.optString("accessToken")
+        if (!PhoneShareAuth.looksLikeToken(token)) return
+        // Only a key we already know counts (saved when the grant was issued), like auth.
+        val key = knownPublicKey(peer.machineId)?.takeIf { it.isNotBlank() } ?: return
+        if (peer.publicKey.isNotBlank() && peer.publicKey != key) return
+        val offered = o.optString("hostKey")
+        if (offered.isNotBlank() && offered != key) return
+        if (!NearbyCrypto.verify(key, MesaJoin.reciprocalMessage(selfId(), peer.machineId, token, o.optString("issuedAt")), o.optString("signature"))) return
+        val vault = CredentialVault(c)
+        vault.save("link-" + peer.machineId, token)
+        vault.save("link-scope-" + peer.machineId, "full")
+        if (peer.publicKey.isNotBlank()) vault.save("nearby-pub-" + peer.machineId, peer.publicKey)
+        s.joined = true
+        sendAuth(s)
         changed()
     }
 
@@ -293,9 +451,11 @@ object NearbyEngine {
             out.put("hostKey", selfPublicKey())
             CredentialVault(app!!).save("nearby-pub-" + peer.machineId, peer.publicKey)
             s.authenticated = true
+            s.peerReject = ""
             changed()
         }
         sendSealed(s, out)
+        if (resp.status == 200 && token.isNotBlank()) sendAuth(s)
     }
 
     private fun onPollResult(s: Session, o: JSONObject) {
@@ -318,6 +478,9 @@ object NearbyEngine {
         vault.save("nearby-pub-" + peer.machineId, hostKey)
         s.joined = true
         s.authenticated = true
+        s.peerReject = ""
+        if (o.optString("scope") == "full" || o.optString("scope").isBlank()) runCatching { offerReciprocal(s, peer) }
+        sendAuth(s)
         changed()
         say("Joined " + peer.name + ". It shows in My devices once it is reachable over Tailscale or Wi-Fi.")
     }

@@ -65,6 +65,8 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
     override fun onResume() {
         super.onResume()
         NearbyEngine.listener = this
+        NearbyEngine.setScreenOpen(true)
+        NearbyEngine.trustChanged()
         NearbyBle.onStatus = { s -> runOnUiThread { status.text = s } }
         render()
         pendingOffers.keys.toList().forEach { showOffer(it) }
@@ -72,6 +74,7 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
 
     override fun onPause() {
         if (NearbyEngine.listener === this) NearbyEngine.listener = null
+        NearbyEngine.setScreenOpen(false)
         super.onPause()
     }
 
@@ -95,12 +98,8 @@ class NearbyActivity : Activity(), NearbyEngine.Listener {
         for (p in peers) {
             val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 24, 0, 8) }
             val kind = if (p.platform == "ios") "iPhone" else "Android"
-            val state = when {
-                p.authenticated -> "Trusted"
-                p.joined -> "Joined, waiting for it to recognize this phone"
-                else -> "Not joined"
-            }
-            box.addView(TextView(this).apply { text = p.name + " (" + kind + ") - " + state; textSize = 17f; setTextColor(Color.parseColor("#E8EEF7")) })
+            val line = NearbyTrust.rowText(p.name, kind, p.authenticated, p.joined, p.peerRefused)
+            box.addView(TextView(this).apply { text = line; textSize = 17f; setTextColor(Color.parseColor("#E8EEF7")) })
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             if (!p.authenticated) row.addView(Button(this).apply { text = "Join"; setOnClickListener { NearbyEngine.join(p.linkKey) } })
             row.addView(Button(this).apply {
